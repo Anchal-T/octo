@@ -3,8 +3,9 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from agentteam_common import is_test_path
@@ -19,6 +20,7 @@ from agentteam_contracts import (
 from agentteam_contracts.models import Contract
 from pydantic import Field
 
+from .checkpoints import CheckpointError, SandboxCheckpoints
 from .models.budget import prompt_tokens_for_bytes
 from .repo_actions import (
     FIX_ACTION_FORMAT,
@@ -238,6 +240,7 @@ class ToolStepResult(Contract):
     failure_type: str | None = None
     failure_origin: str | None = None
     has_test_draft: bool | None = None
+    checkpoint: str | None = None
 
 
 class CleanCheckResult(Contract):
@@ -313,9 +316,25 @@ class TesterStepResult:
 
 
 class SandboxSessionManager:
-    def __init__(self, factory: Callable[[str], Sandbox]) -> None:
+    def __init__(
+        self,
+        factory: Callable[[str], Sandbox],
+        *,
+        checkpoint_root: str | Path | None = None,
+        workflow_id: str = "",
+    ) -> None:
         self.factory = factory
         self._sessions: dict[str, Sandbox] = {}
+        self.checkpoints = (
+            SandboxCheckpoints(checkpoint_root, workflow_id)
+            if checkpoint_root is not None
+            else None
+        )
+
+    def checkpoint_patch(self, checkpoint: str, base_commit: str) -> str:
+        if self.checkpoints is None:
+            raise CheckpointError("Sandbox checkpoint storage is unavailable")
+        return self.checkpoints.restore(checkpoint, base_commit)
 
     def ensure(
         self,
@@ -972,8 +991,69 @@ def _exec_with_guardrail(
     allow_test_files: bool,
     timeout_s: float,
     check_test_draft: bool = False,
+    operation: str,
+    checkpoint: str | None,
 ) -> dict[str, Any]:
-    keep = is_test_path if allow_test_files else (lambda path: not is_test_path(path))
+    def perform() -> tuple[dict[str, Any], str]:
+        restore_patch = None
+        if sessions.checkpoints is not None:
+            restore_patch = (
+                sessions.checkpoint_patch(checkpoint, base_commit)
+                if checkpoint is not None
+                else base_diff + last_diff
+            )
+        result = _perform_guarded_action(
+            sessions,
+            session_key=session_key,
+            base_commit=base_commit,
+            base_diff=base_diff,
+            last_diff=last_diff,
+            action=action,
+            allow_test_files=allow_test_files,
+            timeout_s=timeout_s,
+            check_test_draft=check_test_draft,
+            restore_patch=restore_patch,
+        )
+        return result, base_diff + result["git_diff"]
+
+    if sessions.checkpoints is None:
+        return perform()[0]
+    return sessions.checkpoints.run_action(
+        f"{session_key}/{operation}",
+        base_commit=base_commit,
+        inputs={
+            "base_commit": base_commit,
+            "base_diff": base_diff,
+            "last_diff": last_diff,
+            "checkpoint": checkpoint,
+            "action": asdict(action),
+            "allow_test_files": allow_test_files,
+            "timeout_s": timeout_s,
+            "check_test_draft": check_test_draft,
+        },
+        run=perform,
+    )
+
+
+def _perform_guarded_action(
+    sessions: SandboxSessionManager,
+    *,
+    session_key: str,
+    base_commit: str,
+    base_diff: str,
+    last_diff: str,
+    action: BashAction | WriteFileAction,
+    allow_test_files: bool,
+    timeout_s: float,
+    check_test_draft: bool,
+    restore_patch: str | None,
+) -> dict[str, Any]:
+    def keep(path: str) -> bool:
+        name = path.rsplit("/", 1)[-1]
+        if restore_patch is not None and (name == ".env" or name.startswith(".env.")):
+            return False
+        return is_test_path(path) == allow_test_files
+
     for attempt in range(2):
         sb = (
             sessions.ensure(
@@ -991,6 +1071,8 @@ def _exec_with_guardrail(
             )
         )
         try:
+            if restore_patch is not None:
+                sb.restore_to(restore_patch)
             if isinstance(action, WriteFileAction) and not keep(action.path):
                 return ToolStepResult(
                     observation="write_file target is outside this role's edit scope.",
@@ -999,7 +1081,7 @@ def _exec_with_guardrail(
                     changed_files=[path for path in sb.changed_files() if keep(path)],
                 ).model_dump(mode="json")
             if isinstance(action, WriteFileAction):
-                if action.append:
+                if action.append and restore_patch is None:
                     # A retried journal body may see an append that ran before its result was recorded.
                     sb.restore_to(base_diff + last_diff)
                 obs = sb.write_file(
@@ -1009,7 +1091,11 @@ def _exec_with_guardrail(
                 obs = sb.exec(action.command, timeout_s=timeout_s)
             reverted = sb.enforce_allowed_changes(keep, base_diff=base_diff)
             allowed_files = [path for path in sb.changed_files() if keep(path)]
-            role_diff = sb.git_diff(paths=allowed_files) if allowed_files else ""
+            role_diff = (
+                sb.git_diff(paths=allowed_files, binary=restore_patch is not None)
+                if allowed_files
+                else ""
+            )
             has_test_draft = None
             if check_test_draft:
                 python_tests = [
@@ -1057,7 +1143,13 @@ def _verify_repro_submission(
     timeout_s: float,
     strict: bool = True,
     source_package: str | None = None,
+    checkpoint: str | None = None,
 ) -> dict[str, Any]:
+    restore_patch = (
+        sessions.checkpoint_patch(checkpoint, base_commit)
+        if checkpoint is not None
+        else None
+    )
     for attempt in range(2):
         sb = (
             sessions.ensure(session_key, base_commit=base_commit, last_diff=last_diff)
@@ -1067,9 +1159,15 @@ def _verify_repro_submission(
             )
         )
         try:
+            if restore_patch is not None:
+                sb.restore_to(restore_patch)
             reverted = sb.enforce_allowed_changes(is_test_path)
             repro_files = [path for path in sb.changed_files() if is_test_path(path)]
-            repro_diff = sb.git_diff(paths=repro_files) if repro_files else ""
+            repro_diff = (
+                sb.git_diff(paths=repro_files, binary=restore_patch is not None)
+                if repro_files
+                else ""
+            )
             if not repro_files or not repro_diff.strip():
                 return ToolStepResult(
                     observation=("Rejected: no test file changes exist yet." if strict
@@ -1175,7 +1273,13 @@ def _verify_fix_submission(
     last_diff: str,
     test_node_id: str,
     timeout_s: float,
+    checkpoint: str | None = None,
 ) -> dict[str, Any]:
+    restore_patch = (
+        sessions.checkpoint_patch(checkpoint, base_commit)
+        if checkpoint is not None
+        else None
+    )
     for attempt in range(2):
         sb = (
             sessions.ensure(
@@ -1193,9 +1297,15 @@ def _verify_fix_submission(
             )
         )
         try:
+            if restore_patch is not None:
+                sb.restore_to(restore_patch)
             reverted = sb.enforce_allowed_changes(_is_source_path, base_diff=repro_diff)
             fix_files = [path for path in sb.changed_files() if _is_source_path(path)]
-            fix_diff = sb.git_diff(paths=fix_files) if fix_files else ""
+            fix_diff = (
+                sb.git_diff(paths=fix_files, binary=restore_patch is not None)
+                if fix_files
+                else ""
+            )
             if not fix_files or not fix_diff.strip():
                 return ToolStepResult(
                     observation="Cannot submit: no non-test source files were modified.",
@@ -1289,12 +1399,13 @@ def run_clean_checkout_check(
 
 def _read_tracked_files(
     sessions: SandboxSessionManager, *, session_key: str, base_commit: str
-) -> dict[str, str]:
+) -> dict[str, str | int]:
     sandbox = sessions.ensure(session_key, base_commit=base_commit)
     result = sandbox.exec("git ls-files")
     return {
         "tracked_files": "" if result.exit_code != 0 or result.timed_out else result.stdout_trimmed,
         "action_protocol": RAW_ACTION_PROTOCOL,
+        **({"checkpoint_version": 1} if sessions.checkpoints is not None else {}),
     }
 
 
@@ -1456,6 +1567,16 @@ async def run_reproducer_step(
     # Old journals recorded a plain string at this step. Keep their command
     # sequence and prompt bytes so parked invocations can replay.
     raw_actions = isinstance(tracked, dict) and tracked["action_protocol"] == RAW_ACTION_PROTOCOL
+    checkpoint_version = (
+        tracked.get("checkpoint_version") if isinstance(tracked, dict) else None
+    )
+    if checkpoint_version is not None:
+        if checkpoint_version != 1:
+            raise CheckpointError("Unsupported sandbox checkpoint version")
+        if sessions.checkpoints is None:
+            raise CheckpointError("Sandbox checkpoint storage is unavailable")
+    else:
+        sessions.checkpoints = None
     tracked_files = tracked["tracked_files"] if raw_actions else tracked
     base_msgs = reproducer_base_messages(
         repo,
@@ -1473,6 +1594,7 @@ async def run_reproducer_step(
     tokens_in = 0
     tokens_out = 0
     last_diff = ""
+    checkpoint = None
     first_started: datetime | None = None
     last_ended: datetime | None = None
     model_used: str | None = None
@@ -1633,9 +1755,12 @@ async def run_reproducer_step(
                     allow_test_files=True,
                     timeout_s=cmd_timeout_s,
                     check_test_draft=raw_actions,
+                    operation=f"repro-tool:{turn}",
+                    checkpoint=checkpoint,
                 )
                 tool_res = ToolStepResult.model_validate(raw_tool)
                 last_diff = tool_res.git_diff
+                checkpoint = tool_res.checkpoint
                 if tool_res.has_test_draft is not None:
                     has_test = tool_res.has_test_draft
                 tool_ev_id = await journal.record_event(
@@ -1651,6 +1776,7 @@ async def run_reproducer_step(
                             "exit_code": tool_res.exit_code,
                             "summary": trim_output(tool_res.observation, 500),
                             "changed_files": tool_res.changed_files,
+                            **({"checkpoint": checkpoint} if checkpoint is not None else {}),
                         },
                     ),
                 )
@@ -1671,6 +1797,7 @@ async def run_reproducer_step(
                 timeout_s=cmd_timeout_s,
                 strict=raw_actions,
                 source_package=_repro_source_package(repo),
+                checkpoint=checkpoint,
             )
             verify_res = ToolStepResult.model_validate(raw_verify)
             last_diff = verify_res.git_diff
@@ -1778,6 +1905,7 @@ async def run_fixer_step(
     tokens_in = 0
     tokens_out = 0
     last_diff = ""
+    checkpoint = None
     first_started: datetime | None = None
     last_ended: datetime | None = None
     model_used: str | None = None
@@ -1895,9 +2023,12 @@ async def run_fixer_step(
                     action=parsed,
                     allow_test_files=False,
                     timeout_s=cmd_timeout_s,
+                    operation=f"{step_tag}:tool:{turn}",
+                    checkpoint=checkpoint,
                 )
                 tool_res = ToolStepResult.model_validate(raw_tool)
                 last_diff = tool_res.git_diff
+                checkpoint = tool_res.checkpoint
                 if tool_res.changed_files:
                     made_edit = True
                 tool_ev_id = await journal.record_event(
@@ -1914,6 +2045,7 @@ async def run_fixer_step(
                             "exit_code": tool_res.exit_code,
                             "summary": trim_output(tool_res.observation, 500),
                             "changed_files": tool_res.changed_files,
+                            **({"checkpoint": checkpoint} if checkpoint is not None else {}),
                         },
                     ),
                 )
@@ -1933,6 +2065,7 @@ async def run_fixer_step(
                 last_diff=last_diff,
                 test_node_id=test_node_id,
                 timeout_s=cmd_timeout_s,
+                checkpoint=checkpoint,
             )
             verify_res = ToolStepResult.model_validate(raw_verify)
             last_diff = verify_res.git_diff

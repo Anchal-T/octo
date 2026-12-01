@@ -671,7 +671,11 @@ async def run_issue_v2(
     )
 
     # --- Round 2: Reproducer ---
-    sessions = SandboxSessionManager(make_sandbox)
+    sessions = SandboxSessionManager(
+        make_sandbox,
+        checkpoint_root=settings.sandbox_checkpoint_dir,
+        workflow_id=wf_key,
+    )
     repro_basis_iso = await ctx.run_typed("read-basis:repro", current_basis)
     r2_key = f"{prefix}:round:2"
     r2_id = stable_id("round", r2_key)

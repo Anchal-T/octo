@@ -10,7 +10,7 @@ from agentteam_contracts import ModelCallRequest, ModelOutcome
 from .pools import Pin, Pool
 from .store import Store
 
-_COUNTED_STATES_SQL = "('reserved', 'completed', 'throttled', 'failed')"
+COUNTED_STATES_SQL = "('reserved', 'completed', 'throttled', 'failed')"
 
 
 @dataclass(frozen=True)
@@ -95,7 +95,7 @@ class Ledger:
             other_mode = connection.execute(
                 "SELECT 1 FROM call_attempt "
                 "WHERE pool = ? AND day_window = ? AND budget_mode != ? "
-                f"AND state IN {_COUNTED_STATES_SQL} LIMIT 1",
+                f"AND state IN {COUNTED_STATES_SQL} LIMIT 1",
                 (pool.pool, day_key, budget_mode),
             ).fetchone()
             if other_mode is not None:
@@ -214,7 +214,7 @@ class Ledger:
         row = connection.execute(
             "SELECT COUNT(*) AS requests, COALESCE(SUM(COALESCE(tokens_accounted, tokens_est)), 0) AS tokens "
             f"FROM call_attempt WHERE pool = ? AND {window_column} = ? "
-            f"AND state IN {_COUNTED_STATES_SQL}",
+            f"AND state IN {COUNTED_STATES_SQL}",
             (pool, window_key),
         ).fetchone()
         return int(row["requests"]), int(row["tokens"])

@@ -547,6 +547,48 @@ class RunStatusV2(Contract):
     head_sha: str | None = None
 
 
+class SandboxCheckpointSummary(Contract):
+    step: str
+    checkpoint: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class RunSpend(Contract):
+    attempts: int = 0
+    retries: int = 0
+    charged_requests: int = 0
+    reserved_tokens: int = 0
+    accounted_tokens: int = 0
+    reported_input_tokens: int = 0
+    reported_output_tokens: int = 0
+    unknown_attempts: int = 0
+
+
+class OperatorRunStatus(Contract):
+    issue_id: str
+    attempt: int = Field(ge=1, le=99)
+    workflow_id: str
+    state: Literal[
+        "running",
+        "timed_wait",
+        "awaiting_approval",
+        "suspended",
+        "paused",
+        "quota_stop",
+        "throttled",
+        "dead_letter",
+        "completed",
+        "history_only",
+    ]
+    invocation_id: str | None = None
+    restate_status: str | None = None
+    outcome: str | None = None
+    wait_until: datetime | None = None
+    wait_reason: str | None = None
+    failure_record_id: str | None = None
+    spend: RunSpend | None = None
+    checkpoints: list[SandboxCheckpointSummary] = Field(default_factory=list)
+
+
 class IssueRunResultV2(Contract):
     issue_id: str
     attempt: int = Field(default=1, ge=1, le=99)

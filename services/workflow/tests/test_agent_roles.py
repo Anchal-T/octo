@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from agentteam_contracts import ModelCallRequest, ModelOutcome, TriageResult
 
+from services.workflow.app.checkpoints import CheckpointError
 from services.workflow.app.repo_actions import (
     ActionParseError,
     WriteFileAction,
@@ -35,7 +36,7 @@ from services.workflow.app.roles import (
     run_reproducer_step,
     run_tester_step,
 )
-from services.workflow.app.sandbox import LocalGitSandbox
+from services.workflow.app.sandbox import LocalGitSandbox, SandboxLost
 
 NOW = datetime(2026, 11, 12, 12, tzinfo=UTC)
 
@@ -150,6 +151,87 @@ class FakeStepJournal:
             self.events.append(payload)
             self.recorded[name] = f"ev-{len(self.events)}"
         return self.recorded[name]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("loss_before_receipt", "damaged"),
+    [(False, None), (True, None), (False, "missing"), (False, "corrupt")],
+)
+async def test_reproducer_restores_binary_fixture_after_lost_tool_acknowledgement(
+    tmp_path, loss_before_receipt, damaged
+):
+    repo = tmp_path / "repo"
+    sha = _init_buggy_repo(repo)
+    writes = 0
+
+    class FixtureSandbox(LocalGitSandbox):
+        def exec(self, cmd, timeout_s=60.0):
+            nonlocal writes
+            observation = super().exec(cmd, timeout_s)
+            if "append_fixture" in cmd:
+                writes += 1
+                if loss_before_receipt and writes == 1:
+                    self.close()
+                    raise SandboxLost("Synthetic sandbox loss after the write")
+            return observation
+
+    sessions = SandboxSessionManager(
+        lambda base: FixtureSandbox(repo_path=repo, base_commit=base),
+        checkpoint_root=tmp_path / "checkpoints",
+        workflow_id="example",
+    )
+
+    class LostAcknowledgement(FakeStepJournal):
+        async def run_step(self, name, fn, *args, **kwargs):
+            if name == "repro-tool:0":
+                fn(*args, **kwargs)
+                sessions.close("example:repro")
+            result = await super().run_step(name, fn, *args, **kwargs)
+            if name == "repro-tool:0" and damaged:
+                artifact = next((tmp_path / "checkpoints").glob("*/*.json"))
+                artifact = artifact.parent / f"snapshot-{result['checkpoint']}.json"
+                if damaged == "missing":
+                    artifact.unlink()
+                else:
+                    artifact.write_text("damaged")
+            return result
+
+    journal = LostAcknowledgement([
+        _raw_reply("bash", "printf '\\001\\000' >> tests/fixture.bin # append_fixture"),
+        _raw_reply(
+            "bash",
+            'python -c "from pathlib import Path; '
+            "assert Path('tests/fixture.bin').read_bytes() == bytes([1, 0]); "
+            "print('fixture restored')\"",
+        ),
+    ])
+    async def run():
+        return await run_reproducer_step(
+            journal=journal,
+            sessions=sessions,
+            session_key="example:repro",
+            key_prefix="example:v2",
+            run_id="example-run",
+            repo="Anchal-T/demo",
+            base_commit=sha,
+            title="Synthetic fixture recovery",
+            body="",
+            triage=None,
+            turn_cap=2,
+            prompt_token_cap=5500,
+        )
+
+    if damaged:
+        with pytest.raises(CheckpointError, match="Sandbox checkpoint"):
+            await run()
+        assert "repro-tool:1" not in journal.recorded
+        assert writes == 1
+        return
+    await run()
+    assert writes == (2 if loss_before_receipt else 1)
+    assert "fixture restored" in journal.recorded["repro-tool:1"]["observation"]
+    assert journal.recorded["repro-tool:0"]["checkpoint"]
 
 
 @pytest.mark.anyio

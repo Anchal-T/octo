@@ -32,6 +32,7 @@ class Settings:
     fact_user_report_initial_confidence: float = 0.8
     sandbox_image: str = "python:3.12-slim"
     sandbox_repo_path: str | None = None
+    sandbox_checkpoint_dir: str | None = None
     sandbox_network: str = "none"
     sandbox_cmd_timeout_s: float = 60
     triager_model: str = TRIAGER.model
@@ -98,6 +99,7 @@ class Settings:
             ),
             sandbox_image=os.getenv("SANDBOX_IMAGE", "python:3.12-slim"),
             sandbox_repo_path=os.getenv("SANDBOX_REPO_PATH") or None,
+            sandbox_checkpoint_dir=os.getenv("SANDBOX_CHECKPOINT_DIR") or None,
             sandbox_network=os.getenv("SANDBOX_NETWORK", "none"),
             sandbox_cmd_timeout_s=float(os.getenv("SANDBOX_CMD_TIMEOUT_S", "60")),
             triager_wait_cap_s=float(os.getenv("TRIAGER_WAIT_CAP_S", "7200")),

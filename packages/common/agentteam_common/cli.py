@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from urllib.parse import quote
 
 import httpx
-from agentteam_contracts import ApprovalRequest, ApprovalResult
+from agentteam_contracts import ApprovalRequest, ApprovalResult, OperatorRunStatus
 
 from .recovery import RecoveryError, recover_issue_run
 
@@ -72,6 +72,12 @@ def _build_parser() -> argparse.ArgumentParser:
     recover.add_argument(
         "--workflow-url", default=os.getenv("WORKFLOW_URL", "http://127.0.0.1:8002")
     )
+    status = sub.add_parser("status", help="Read run status, checkpoints and model spend.")
+    status.add_argument("issue_id")
+    status.add_argument("--attempt", type=int, default=1)
+    status.add_argument(
+        "--workflow-url", default=os.getenv("WORKFLOW_URL", "http://127.0.0.1:8002")
+    )
     return parser
 
 
@@ -83,6 +89,8 @@ def run_cli(
     args = _build_parser().parse_args(list(argv) if argv is not None else None)
     if args.command == "recover":
         return _run_recovery(args, transport)
+    if args.command == "status":
+        return _run_status(args, transport)
 
     request = ApprovalRequest(
         issue_id=args.issue_id,
@@ -161,6 +169,27 @@ def _run_recovery(
         print("Recovery service returned invalid data", file=sys.stderr)
         return 1
     print(json.dumps(result))
+    return 0
+
+
+def _run_status(args: argparse.Namespace, transport: httpx.BaseTransport | None) -> int:
+    issue_id = quote(args.issue_id, safe="")
+    url = f"{args.workflow_url.rstrip('/')}/v2/issues/{issue_id}/status"
+    try:
+        with httpx.Client(transport=transport, timeout=15, trust_env=False) as client:
+            response = client.get(url, params={"attempt": args.attempt})
+            response.raise_for_status()
+            view = OperatorRunStatus.model_validate(response.json())
+    except httpx.HTTPStatusError as error:
+        print(f"Status request returned HTTP {error.response.status_code}", file=sys.stderr)
+        return 1
+    except httpx.HTTPError:
+        print("Workflow status is unavailable", file=sys.stderr)
+        return 1
+    except ValueError:
+        print("Workflow returned invalid status data", file=sys.stderr)
+        return 1
+    print(view.model_dump_json(indent=2))
     return 0
 
 

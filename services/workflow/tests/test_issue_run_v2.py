@@ -21,6 +21,7 @@ from agentteam_contracts import (
 from services.memory.app.sync import validate_proposal
 from services.workflow.app import issue_run_v2 as v2_mod
 from services.workflow.app import main as workflow_main
+from services.workflow.app.checkpoints import SandboxCheckpoints
 from services.workflow.app.sandbox import LocalGitSandbox
 from services.workflow.tests.test_operator_recovery import (
     BASIS,
@@ -319,12 +320,19 @@ def _scripted_model(replies_by_role: dict[str, list[str]]):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("checkpointing", [False, True])
 async def test_issue_run_v2_happy_path_stale_head_guard_and_duplicate_approve(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, checkpointing
 ):
     repo = tmp_path / "repo"
     base_sha = _init_sqlparse_like_repo(repo)
     backend = FakeMemoryAndGithubBackend(base_sha=base_sha, pr_head_sha=HEAD_SHA_1)
+    if checkpointing:
+        monkeypatch.setattr(
+            v2_mod,
+            "settings",
+            replace(v2_mod.settings, sandbox_checkpoint_dir=str(tmp_path / "checkpoints")),
+        )
 
     fake_call, _ = _scripted_model(
         {
@@ -454,6 +462,13 @@ async def test_issue_run_v2_happy_path_stale_head_guard_and_duplicate_approve(
     assert result.stage == "merged"
     assert result.pr_number == 15
     assert result.pr_head_sha == HEAD_SHA_1
+    if checkpointing:
+        history = SandboxCheckpoints(tmp_path / "checkpoints", "gh-1-7").history()
+        assert len(history) == 2
+        assert all(
+            checkpoint["checkpoint"] in str(backend.events)
+            for checkpoint in history
+        )
     assert backend.statuses_set[-1] == (
         HEAD_SHA_1,
         {
