@@ -1,0 +1,242 @@
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+from agentteam_common.cli import run_cli
+from agentteam_common.detect_repo import detect_repository
+from agentteam_common.manifest import (
+    DraftAssistance,
+    Manifest,
+    ManifestError,
+    assistance_needed,
+    compile_manifest,
+    manifest_digest,
+    validate_manifest,
+)
+from agentteam_common.manifest_approval import ApprovalStore
+from pydantic import ValidationError
+
+SECRET = "should-not-appear"
+EXAMPLE_VALUE = "example-value-not-a-name"
+
+
+def _git_env() -> dict[str, str]:
+    return {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+
+
+def _commit(root: Path) -> None:
+    env = _git_env()
+    if not (root / ".git").exists():
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True, env=env)
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True, env=env)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=root, check=True, env=env)
+
+
+def _manifest(root: Path, app_id: str = "demo"):
+    return compile_manifest(detect_repository(root), app_id=app_id, repo_id=5)
+
+
+def test_image_only_compose_is_a_conflict_and_does_not_guess_a_recipe(tmp_path: Path):
+    (tmp_path / "docker").mkdir()
+    (tmp_path / "docker" / "Dockerfile").write_text("FROM python:3.12\nEXPOSE 8080\n")
+    (tmp_path / "compose.yaml").write_text(
+        "services:\n  web:\n    image: example/app:latest\n    ports:\n      - '9090:9090'\n"
+    )
+    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'example'\n")
+    (tmp_path / "package.json").write_text(
+        json.dumps({"scripts": {"test": "touch SHOULD_NOT_RUN"}})
+    )
+    _commit(tmp_path)
+
+    manifest = _manifest(tmp_path)
+    rendered = manifest.model_dump_json()
+
+    assert manifest.recipe is None
+    assert "image_only_service" in manifest.conflicts
+    assert "compose_ignores_source_dockerfile" in manifest.conflicts
+    assert "docker build" not in rendered
+    assert "SHOULD_NOT_RUN" not in rendered
+    assert not (tmp_path / "SHOULD_NOT_RUN").exists()
+    assert 8080 in manifest.ports
+    assert 9090 in manifest.ports
+    validate_manifest(manifest)
+
+
+def test_workspace_ambiguity_does_not_pick_a_root(tmp_path: Path):
+    (tmp_path / "apps" / "web").mkdir(parents=True)
+    (tmp_path / "apps" / "api").mkdir(parents=True)
+    (tmp_path / "package.json").write_text(
+        json.dumps({"private": True, "workspaces": ["apps/*"]})
+    )
+    (tmp_path / "apps" / "web" / "package.json").write_text(json.dumps({"name": "web"}))
+    (tmp_path / "apps" / "api" / "package.json").write_text(json.dumps({"name": "api"}))
+    _commit(tmp_path)
+
+    manifest = _manifest(tmp_path)
+
+    assert manifest.root is None
+    assert manifest.recipe is None
+    assert "workspace_ambiguity" in manifest.conflicts
+    assert manifest.components == ["apps/api", "apps/web"]
+    validate_manifest(manifest)
+
+
+def test_node_package_draft_keeps_env_names_and_skips_a_model_call(tmp_path: Path):
+    (tmp_path / "package.json").write_text(
+        json.dumps({"name": "demo", "scripts": {"test": "vitest"}})
+    )
+    (tmp_path / "package-lock.json").write_text("{}\n")
+    (tmp_path / ".env.example").write_text(f"PUBLIC_EXAMPLE={EXAMPLE_VALUE}\n")
+    (tmp_path / ".env").write_text(f"SUPER_SECRET_TOKEN={SECRET}\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.ts").write_text("export const ready = true\n")
+    _commit(tmp_path)
+
+    manifest = _manifest(tmp_path)
+    rendered = manifest.model_dump_json()
+
+    assert manifest.recipe == "node"
+    assert manifest.root == "."
+    assert manifest.env_keys == ["PUBLIC_EXAMPLE"]
+    assert manifest.test_argv is None
+    assert "tracked_secret_file" in manifest.conflicts
+    assert SECRET not in rendered
+    assert EXAMPLE_VALUE not in rendered
+    assert not assistance_needed(manifest)
+    calls: list[str] = []
+    DraftAssistance().propose(manifest, lambda _draft: calls.append("called"))
+    assert calls == []
+    validate_manifest(manifest)
+
+
+def test_empty_checkout_needs_one_draft_assistance_call(tmp_path: Path):
+    (tmp_path / "README.md").write_text("empty\n")
+    _commit(tmp_path)
+    manifest = _manifest(tmp_path)
+    assert assistance_needed(manifest)
+    budget = DraftAssistance()
+    seen: list[int] = []
+    budget.propose(manifest, lambda _draft: seen.append(1))
+    with pytest.raises(ManifestError, match="already used"):
+        budget.propose(manifest, lambda _draft: seen.append(2))
+    assert seen == [1]
+
+
+def test_provenance_must_match_every_value_and_paths_and_argv(tmp_path: Path):
+    (tmp_path / "package.json").write_text(json.dumps({"name": "demo"}))
+    _commit(tmp_path)
+    manifest = _manifest(tmp_path)
+    missing = manifest.model_dump(mode="json")
+    del missing["provenance"]["/recipe"]
+    with pytest.raises(ManifestError, match="provenance mismatch"):
+        validate_manifest(Manifest.model_validate(missing))
+
+    extra = manifest.model_dump(mode="json")
+    extra["provenance"]["/not-a-field"] = {
+        "status": "guessed",
+        "reason": "extra",
+        "evidence": [],
+    }
+    with pytest.raises(ManifestError, match="provenance mismatch"):
+        validate_manifest(Manifest.model_validate(extra))
+
+    bad_path = manifest.model_copy(update={"compose_files": ["../secret"]})
+    with pytest.raises(ManifestError, match="path"):
+        validate_manifest(bad_path)
+    bad_argv = manifest.model_copy(
+        update={"test_argv": ["pytest -q"], "provenance": manifest.provenance}
+    )
+    with pytest.raises(ManifestError, match="argv"):
+        validate_manifest(bad_argv)
+    with pytest.raises(ValidationError):
+        Manifest.model_validate(
+            {**manifest.model_dump(mode="json"), "schema_version": 2}
+        )
+
+
+def test_approval_is_bound_to_one_digest_and_survives_restart(tmp_path: Path):
+    (tmp_path / "repo" / "package.json").parent.mkdir()
+    repo = tmp_path / "repo"
+    (repo / "package.json").write_text(json.dumps({"name": "demo"}))
+    _commit(repo)
+    first = _manifest(repo)
+    store_dir = tmp_path / "approvals"
+    store = ApprovalStore(store_dir)
+    digest_a = store.stage(first)
+    assert ApprovalStore(store_dir).pending_digest("demo") == digest_a
+    assert not ApprovalStore(store_dir).allows("demo", digest_a)
+
+    ApprovalStore(store_dir).approve("demo", digest_a)
+    assert ApprovalStore(store_dir).allows("demo", digest_a)
+    assert not ApprovalStore(store_dir).allows("demo", "b" * 64)
+
+    (repo / "README.md").write_text("changed\n")
+    _commit(repo)
+    second = _manifest(repo)
+    digest_b = manifest_digest(second)
+    assert digest_b != digest_a
+    ApprovalStore(store_dir).stage(second)
+    assert not ApprovalStore(store_dir).allows("demo", digest_a)
+    assert ApprovalStore(store_dir).pending_digest("demo") == digest_b
+
+
+def test_detect_cli_stages_the_pending_revision(tmp_path: Path, capsys):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "package.json").write_text(json.dumps({"name": "demo"}))
+    _commit(repo)
+    store = tmp_path / "approvals"
+    assert (
+        run_cli(
+            [
+                "detect",
+                str(repo),
+                "--app-id",
+                "demo",
+                "--repo-id",
+                "5",
+                "--store",
+                str(store),
+            ]
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert ApprovalStore(store).pending_digest("demo") == payload["digest"]
+    assert (
+        run_cli(
+            [
+                "approve-manifest",
+                "--store",
+                str(store),
+                "--app-id",
+                "demo",
+                "--digest",
+                payload["digest"],
+            ]
+        )
+        == 0
+    )
+    assert ApprovalStore(store).allows("demo", payload["digest"])
+    assert (
+        run_cli(
+            [
+                "approve-manifest",
+                "--store",
+                str(store),
+                "--app-id",
+                "demo",
+                "--digest",
+                "c" * 64,
+            ]
+        )
+        == 1
+    )

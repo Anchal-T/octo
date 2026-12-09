@@ -380,7 +380,9 @@ class IssueRunRequestV2(IssueRunRequest):
             or self.base_commit is None
             or self.read_basis is None
         ):
-            raise ValueError("recovery requires an earlier attempt and pinned run inputs")
+            raise ValueError(
+                "recovery requires an earlier attempt and pinned run inputs"
+            )
         return self
 
     @model_serializer(mode="wrap")
@@ -646,3 +648,48 @@ class CloseByIssueRequest(Contract):
 
 class CloseByIssueResponse(Contract):
     closed_fact_ids: list[str] = Field(default_factory=list)
+
+
+class AppScope(Contract):
+    app_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")
+    repo_id: int = Field(ge=1, le=2_147_483_647)
+
+
+class ScopedRecordWrite(Contract):
+    scope: AppScope
+    idempotency_key: str = Field(min_length=1, max_length=200)
+    claim: str = Field(min_length=1, max_length=500)
+    commit: str = Field(pattern=r"^[0-9a-f]{7,64}$")
+
+
+class ScopedQuery(Contract):
+    scope: AppScope
+    claim: str = Field(min_length=1, max_length=500)
+    commit: str = Field(pattern=r"^[0-9a-f]{7,64}$")
+
+
+class ScopedRecord(Contract):
+    id: str
+    claim: str
+    commit: str
+
+
+class ScopedQueryResponse(Contract):
+    records: list[ScopedRecord] = Field(default_factory=list)
+
+
+class ScopedProposalWrite(Contract):
+    scope: AppScope
+    idempotency_key: str = Field(min_length=1, max_length=200)
+    op: str = Field(min_length=1, max_length=64)
+    claim: str = Field(min_length=1, max_length=500)
+    commit: str = Field(pattern=r"^[0-9a-f]{7,64}$")
+
+
+class AdmissionRequest(Contract):
+    scope: AppScope
+
+
+class ScopedArtifactWrite(Contract):
+    scope: AppScope
+    content_base64: str = Field(min_length=1, max_length=200_000)

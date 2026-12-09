@@ -1,8 +1,12 @@
+import base64
+import os
 import subprocess
 from threading import Lock
 from typing import Any
 
 from agentteam_contracts import (
+    AdmissionRequest,
+    AppScope,
     CloseByIssueRequest,
     CloseByIssueResponse,
     CommitRound,
@@ -19,6 +23,11 @@ from agentteam_contracts import (
     RoundWrite,
     RunRecord,
     RunWrite,
+    ScopedArtifactWrite,
+    ScopedProposalWrite,
+    ScopedQuery,
+    ScopedQueryResponse,
+    ScopedRecordWrite,
     SymbolsResolve,
     SymbolsResolveResponse,
 )
@@ -26,15 +35,25 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 
 from .dag import UnknownCommit
 from .fact_query import FactExpiryConfig, filter_valid
 from .git_repo import GitRepo
+from .namespace import (
+    NamespaceConflict,
+    NamespaceError,
+    NamespaceMiss,
+    NamespaceStore,
+    admit_new_app,
+    decode_artifact,
+)
 from .repo import Repo
 from .store import IdempotencyConflict, MemoryStore, RoundConflict
 
 app = FastAPI(title="Agent Team Memory")
 store = MemoryStore()
+namespace_store: NamespaceStore | None = None
 repo_push_lock = Lock()
 
 
@@ -377,3 +396,100 @@ def close_by_issue(request: CloseByIssueRequest) -> CloseByIssueResponse:
     except Exception as error:
         raise HTTPException(status_code=500, detail=str(error)) from error
     return CloseByIssueResponse(closed_fact_ids=closed_fact_ids)
+
+
+def _catalog() -> NamespaceStore:
+    global namespace_store
+    if namespace_store is not None:
+        return namespace_store
+    configured = os.getenv("APP_NAMESPACE_DIR")
+    if not configured:
+        raise HTTPException(
+            status_code=503, detail="app namespace store is not configured"
+        )
+    namespace_store = NamespaceStore(configured)
+    return namespace_store
+
+
+def _scope(app_id: str, repo_id: int) -> AppScope:
+    try:
+        return AppScope(app_id=app_id, repo_id=repo_id)
+    except ValidationError as error:
+        raise HTTPException(status_code=422, detail="invalid app scope") from error
+
+
+def _namespace_error(error: NamespaceError) -> HTTPException:
+    if isinstance(error, NamespaceMiss):
+        return HTTPException(status_code=404, detail=str(error))
+    if isinstance(error, NamespaceConflict):
+        return HTTPException(status_code=409, detail=str(error))
+    return HTTPException(status_code=422, detail=str(error))
+
+
+@app.post("/v1/apps/records", status_code=201)
+def write_scoped_record(request: ScopedRecordWrite) -> dict[str, str]:
+    try:
+        admit_new_app(request.scope, "retrieval")
+        record_id = _catalog().write_record(
+            request.scope,
+            request.idempotency_key,
+            request.claim,
+            request.commit,
+        )
+    except NamespaceError as error:
+        raise _namespace_error(error) from error
+    return {"id": record_id}
+
+
+@app.post("/v1/apps/records/query", response_model=ScopedQueryResponse)
+def query_scoped_records(request: ScopedQuery) -> ScopedQueryResponse:
+    try:
+        admit_new_app(request.scope, "retrieval")
+        records = _catalog().query(request.scope, request.claim, request.commit)
+    except NamespaceError as error:
+        raise _namespace_error(error) from error
+    return ScopedQueryResponse(records=records)
+
+
+@app.post("/v1/apps/proposals", status_code=201)
+def write_scoped_proposal(request: ScopedProposalWrite) -> dict[str, str]:
+    try:
+        admit_new_app(request.scope, "proposals")
+        proposal_id = _catalog().write_proposal(
+            request.scope,
+            request.idempotency_key,
+            request.op,
+            request.claim,
+            request.commit,
+        )
+    except NamespaceError as error:
+        raise _namespace_error(error) from error
+    return {"id": proposal_id}
+
+
+@app.post("/v1/apps/admission")
+def admit_scoped_execution(request: AdmissionRequest) -> dict[str, bool]:
+    try:
+        admit_new_app(request.scope, "execution")
+    except NamespaceError as error:
+        raise _namespace_error(error) from error
+    return {"admitted": True}
+
+
+@app.post("/v1/apps/artifacts", status_code=201)
+def write_scoped_artifact(request: ScopedArtifactWrite) -> dict[str, str]:
+    try:
+        content = decode_artifact(request.content_base64)
+        digest = _catalog().write_artifact(request.scope, content)
+    except NamespaceError as error:
+        raise _namespace_error(error) from error
+    return {"digest": digest}
+
+
+@app.get("/v1/apps/artifacts/{digest}")
+def read_scoped_artifact(digest: str, app_id: str, repo_id: int) -> dict[str, str]:
+    try:
+        content = _catalog().read_artifact(_scope(app_id, repo_id), digest)
+    except NamespaceError as error:
+        raise _namespace_error(error) from error
+    return {"digest": digest, "content_base64": base64.b64encode(content).decode()}

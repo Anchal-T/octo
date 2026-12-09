@@ -5,11 +5,16 @@ import json
 import os
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 from urllib.parse import quote
 
 import httpx
 from agentteam_contracts import ApprovalRequest, ApprovalResult
+from pydantic import ValidationError
 
+from .detect_repo import DetectError, detect_repository
+from .manifest import ManifestError, compile_manifest, manifest_digest
+from .manifest_approval import ApprovalError, ApprovalStore
 from .recovery import RecoveryError, recover_issue_run
 
 
@@ -72,6 +77,17 @@ def _build_parser() -> argparse.ArgumentParser:
     recover.add_argument(
         "--workflow-url", default=os.getenv("WORKFLOW_URL", "http://127.0.0.1:8002")
     )
+    detect = sub.add_parser("detect", help="Scan a git checkout and draft a manifest.")
+    detect.add_argument("path")
+    detect.add_argument("--app-id", required=True)
+    detect.add_argument("--repo-id", type=int, required=True)
+    detect.add_argument("--store", type=Path)
+    approve_manifest = sub.add_parser(
+        "approve-manifest", help="Approve one staged manifest digest."
+    )
+    approve_manifest.add_argument("--store", type=Path, required=True)
+    approve_manifest.add_argument("--app-id", required=True)
+    approve_manifest.add_argument("--digest", required=True)
     return parser
 
 
@@ -83,6 +99,10 @@ def run_cli(
     args = _build_parser().parse_args(list(argv) if argv is not None else None)
     if args.command == "recover":
         return _run_recovery(args, transport)
+    if args.command == "detect":
+        return _run_detect(args)
+    if args.command == "approve-manifest":
+        return _run_approve_manifest(args)
 
     request = ApprovalRequest(
         issue_id=args.issue_id,
@@ -164,6 +184,33 @@ def _run_recovery(
     return 0
 
 
+def _run_detect(args: argparse.Namespace) -> int:
+    try:
+        manifest = compile_manifest(
+            detect_repository(args.path),
+            app_id=args.app_id,
+            repo_id=args.repo_id,
+        )
+        digest = (
+            ApprovalStore(args.store).stage(manifest)
+            if args.store is not None
+            else manifest_digest(manifest)
+        )
+    except (DetectError, ManifestError, ApprovalError, ValidationError, OSError):
+        print("Manifest detection failed", file=sys.stderr)
+        return 1
+    print(json.dumps({"digest": digest, "manifest": manifest.model_dump(mode="json")}))
+    return 0
+
+
+def _run_approve_manifest(args: argparse.Namespace) -> int:
+    try:
+        ApprovalStore(args.store).approve(args.app_id, args.digest)
+    except (ApprovalError, ValidationError, OSError):
+        print("Manifest approval failed", file=sys.stderr)
+        return 1
+    print(json.dumps({"app_id": args.app_id, "digest": args.digest}))
+    return 0
 def main() -> None:
     raise SystemExit(run_cli())
 
