@@ -7,6 +7,9 @@ from datetime import datetime
 from pathlib import Path
 from shutil import copyfileobj
 
+from agentteam_contracts import AppScope
+
+from .namespace import index_cache_file
 from .scip import ScipIndex
 
 
@@ -18,6 +21,7 @@ class ScipIndexer:
         project_name: str,
         scip_python_command: Sequence[str] = ("scip-python",),
         scip_command: Sequence[str] = ("scip",),
+        namespace: AppScope | None = None,
     ) -> None:
         if not project_name:
             raise ValueError("project_name is required")
@@ -28,10 +32,14 @@ class ScipIndexer:
         self.project_name = project_name
         self.scip_python_command = tuple(scip_python_command)
         self.scip_command = tuple(scip_command)
+        self.namespace = namespace
+
+    def cache_path(self, resolved_sha: str) -> Path:
+        return index_cache_file(self.cache_dir, resolved_sha, self.namespace)
 
     def index(self, sha: str) -> Path:
         resolved_sha = self._resolve_sha(sha)
-        cached = self.cache_dir / resolved_sha / "index.json"
+        cached = self.cache_path(resolved_sha)
         if cached.is_file():
             return cached
 
@@ -101,7 +109,7 @@ class ScipIndexer:
 
     def reuse(self, source_sha: str, target_sha: str) -> ScipIndex:
         source = self.index(source_sha)
-        target = self.cache_dir / self._resolve_sha(target_sha) / "index.json"
+        target = self.cache_path(self._resolve_sha(target_sha))
         if not target.is_file():
             target.parent.mkdir(parents=True, exist_ok=True)
             fd, temporary = tempfile.mkstemp(dir=target.parent, suffix=".json")

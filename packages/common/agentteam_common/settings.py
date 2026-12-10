@@ -26,6 +26,7 @@ class Settings:
     scip_repo_path: str | None = None
     scip_project_name: str | None = None
     scip_cache_dir: str | None = None
+    app_namespace_dir: str | None = None
     fact_user_report_ttl_commits: int = 50
     fact_user_report_half_life_days: float = 30.0
     fact_min_effective_confidence: float = 0.6
@@ -84,6 +85,7 @@ class Settings:
             scip_repo_path=os.getenv("SCIP_REPO_PATH") or None,
             scip_project_name=os.getenv("SCIP_PROJECT_NAME") or None,
             scip_cache_dir=os.getenv("SCIP_CACHE_DIR") or None,
+            app_namespace_dir=os.getenv("APP_NAMESPACE_DIR") or None,
             fact_user_report_ttl_commits=int(
                 os.getenv("FACT_USER_REPORT_TTL_COMMITS", "50")
             ),
