@@ -1,9 +1,10 @@
 import base64
-import os
 import subprocess
+from collections.abc import Callable
 from threading import Lock
-from typing import Any
+from typing import Any, TypeVar
 
+from agentteam_common import Settings
 from agentteam_contracts import (
     AdmissionRequest,
     AppScope,
@@ -45,7 +46,6 @@ from .namespace import (
     NamespaceError,
     NamespaceMiss,
     NamespaceStore,
-    admit_new_app,
     decode_artifact,
 )
 from .repo import Repo
@@ -402,7 +402,9 @@ def _catalog() -> NamespaceStore:
     global namespace_store
     if namespace_store is not None:
         return namespace_store
-    configured = os.getenv("APP_NAMESPACE_DIR")
+    configured = (
+        store.settings.app_namespace_dir or Settings.from_env().app_namespace_dir
+    )
     if not configured:
         raise HTTPException(
             status_code=503, detail="app namespace store is not configured"
@@ -426,70 +428,80 @@ def _namespace_error(error: NamespaceError) -> HTTPException:
     return HTTPException(status_code=422, detail=str(error))
 
 
-@app.post("/v1/apps/records", status_code=201)
-def write_scoped_record(request: ScopedRecordWrite) -> dict[str, str]:
+_ResultT = TypeVar("_ResultT")
+
+
+def _run_scoped(action: Callable[[], _ResultT]) -> _ResultT:
     try:
-        admit_new_app(request.scope, "retrieval")
-        record_id = _catalog().write_record(
-            request.scope,
-            request.idempotency_key,
-            request.claim,
-            request.commit,
-        )
+        return action()
     except NamespaceError as error:
         raise _namespace_error(error) from error
-    return {"id": record_id}
+
+
+@app.post("/v1/apps/records", status_code=201)
+def write_scoped_record(request: ScopedRecordWrite) -> dict[str, str]:
+    return _run_scoped(
+        lambda: {
+            "id": _catalog().write_record(
+                request.scope,
+                request.idempotency_key,
+                request.claim,
+                request.commit,
+            )
+        }
+    )
 
 
 @app.post("/v1/apps/records/query", response_model=ScopedQueryResponse)
 def query_scoped_records(request: ScopedQuery) -> ScopedQueryResponse:
-    try:
-        admit_new_app(request.scope, "retrieval")
-        records = _catalog().query(request.scope, request.claim, request.commit)
-    except NamespaceError as error:
-        raise _namespace_error(error) from error
-    return ScopedQueryResponse(records=records)
+    return _run_scoped(
+        lambda: ScopedQueryResponse(
+            records=_catalog().query(request.scope, request.claim, request.commit)
+        )
+    )
 
 
 @app.post("/v1/apps/proposals", status_code=201)
 def write_scoped_proposal(request: ScopedProposalWrite) -> dict[str, str]:
-    try:
-        admit_new_app(request.scope, "proposals")
-        proposal_id = _catalog().write_proposal(
-            request.scope,
-            request.idempotency_key,
-            request.op,
-            request.claim,
-            request.commit,
-        )
-    except NamespaceError as error:
-        raise _namespace_error(error) from error
-    return {"id": proposal_id}
+    return _run_scoped(
+        lambda: {
+            "id": _catalog().write_proposal(
+                request.scope,
+                request.idempotency_key,
+                request.op,
+                request.claim,
+                request.commit,
+            )
+        }
+    )
 
 
 @app.post("/v1/apps/admission")
 def admit_scoped_execution(request: AdmissionRequest) -> dict[str, bool]:
-    try:
-        admit_new_app(request.scope, "execution")
-    except NamespaceError as error:
-        raise _namespace_error(error) from error
-    return {"admitted": True}
+    def admit() -> dict[str, bool]:
+        _catalog()
+        return {"admitted": True}
+
+    return _run_scoped(admit)
 
 
 @app.post("/v1/apps/artifacts", status_code=201)
 def write_scoped_artifact(request: ScopedArtifactWrite) -> dict[str, str]:
-    try:
+    def write() -> dict[str, str]:
+        catalog = _catalog()
         content = decode_artifact(request.content_base64)
-        digest = _catalog().write_artifact(request.scope, content)
-    except NamespaceError as error:
-        raise _namespace_error(error) from error
-    return {"digest": digest}
+        return {"digest": catalog.write_artifact(request.scope, content)}
+
+    return _run_scoped(write)
 
 
 @app.get("/v1/apps/artifacts/{digest}")
 def read_scoped_artifact(digest: str, app_id: str, repo_id: int) -> dict[str, str]:
-    try:
+    def read() -> dict[str, str]:
         content = _catalog().read_artifact(_scope(app_id, repo_id), digest)
-    except NamespaceError as error:
-        raise _namespace_error(error) from error
-    return {"digest": digest, "content_base64": base64.b64encode(content).decode()}
+        return {
+            "digest": digest,
+            "content_base64": base64.b64encode(content).decode(),
+        }
+
+    return _run_scoped(read)

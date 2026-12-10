@@ -26,6 +26,7 @@ services:
       SCIP_REPO_PATH: /var/lib/memory/sqlparse
       SCIP_PROJECT_NAME: sqlparse
       SCIP_CACHE_DIR: /scip-cache
+      APP_NAMESPACE_DIR: /var/lib/app-namespace
       MEMORY_REPO_REMOTE: https://github.com/Anchal-T/sqlparse.git
       FACT_USER_REPORT_TTL_COMMITS: ${FACT_USER_REPORT_TTL_COMMITS:-50}
       FACT_USER_REPORT_HALF_LIFE_DAYS: ${FACT_USER_REPORT_HALF_LIFE_DAYS:-30}
@@ -35,6 +36,7 @@ services:
       - ../repos/sqlparse:/repos/sqlparse-src:ro
       - memory-repo:/var/lib/memory
       - scip-cache:/scip-cache
+      - app-namespace:/var/lib/app-namespace
     command:
       - sh
       - -ec
@@ -178,3 +180,4 @@ volumes:
   github-data:
   memory-repo:
   scip-cache:
+  app-namespace:

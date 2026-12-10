@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import json
-import os
-import tempfile
+import re
 from pathlib import Path
 
-from agentteam_contracts import AppScope
-
+from .atomic_write import publish_bytes_atomically
 from .manifest import Manifest, manifest_digest, validate_manifest
+
+_APP_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")
 
 
 class ApprovalError(ValueError):
@@ -20,21 +20,23 @@ class ApprovalStore:
 
     def stage(self, manifest: Manifest) -> str:
         validate_manifest(manifest)
-        AppScope(app_id=manifest.app_id, repo_id=manifest.repo_id)
+        scope = manifest.scope
         digest = manifest_digest(manifest)
-        folder = self._folder(manifest.app_id)
+        folder = self._folder(scope.app_id)
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         approved = folder / "approved.json"
         if approved.is_file():
             current = json.loads(approved.read_text(encoding="utf-8"))
             if current.get("digest") != digest:
                 approved.unlink()
-        _publish(
+        publish_bytes_atomically(
             folder / "pending.json",
-            {
-                "digest": digest,
-                "manifest": manifest.model_dump(mode="json"),
-            },
+            _json_bytes(
+                {
+                    "digest": digest,
+                    "manifest": manifest.model_dump(mode="json"),
+                }
+            ),
         )
         return digest
 
@@ -47,7 +49,10 @@ class ApprovalStore:
     def approve(self, app_id: str, digest: str) -> None:
         if self.pending_digest(app_id) != digest:
             raise ApprovalError("digest does not match the pending revision")
-        _publish(self._folder(app_id) / "approved.json", {"digest": digest})
+        publish_bytes_atomically(
+            self._folder(app_id) / "approved.json",
+            _json_bytes({"digest": digest}),
+        )
 
     def allows(self, app_id: str, digest: str) -> bool:
         path = self._folder(app_id) / "approved.json"
@@ -56,19 +61,10 @@ class ApprovalStore:
         return json.loads(path.read_text(encoding="utf-8")).get("digest") == digest
 
     def _folder(self, app_id: str) -> Path:
-        AppScope(app_id=app_id, repo_id=1)
+        if not isinstance(app_id, str) or _APP_ID_PATTERN.fullmatch(app_id) is None:
+            raise ApprovalError("invalid app id")
         return self.root / app_id
 
 
-def _publish(path: Path, payload: dict[str, object]) -> None:
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    data = (json.dumps(payload, sort_keys=True) + "\n").encode()
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
-        pending = Path(temporary.name)
-        try:
-            temporary.write(data)
-            temporary.flush()
-            os.fsync(temporary.fileno())
-            os.replace(pending, path)
-        finally:
-            pending.unlink(missing_ok=True)
+def _json_bytes(payload: dict[str, object]) -> bytes:
+    return (json.dumps(payload, sort_keys=True) + "\n").encode()

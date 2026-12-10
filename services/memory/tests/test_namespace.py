@@ -1,18 +1,21 @@
 import base64
+import dataclasses
+import json
 
 import httpx
 import pytest
-from agentteam_common import stable_id
+from agentteam_common import Settings, stable_id
 from agentteam_contracts import AppScope
 
 from services.memory.app import main
 from services.memory.app.namespace import (
+    NamespaceConflict,
     NamespaceError,
     NamespaceStore,
-    admit_new_app,
     index_cache_file,
 )
 from services.memory.app.scip_indexer import ScipIndexer
+from services.memory.app.store import MemoryStore
 
 COMMIT = "a" * 40
 CLAIM = "same claim"
@@ -20,8 +23,6 @@ CLAIM = "same claim"
 
 def test_scoped_records_artifacts_and_index_do_not_cross_apps(tmp_path):
     store = NamespaceStore(tmp_path / "catalog")
-    legacy_id = store.write_legacy("run-1:issue", CLAIM, COMMIT)
-    assert legacy_id == stable_id("ev", "run-1:issue")
     alpha = AppScope(app_id="alpha", repo_id=11)
     beta = AppScope(app_id="beta", repo_id=22)
     alpha_id = store.write_record(alpha, "run-1:issue", CLAIM, COMMIT)
@@ -29,12 +30,10 @@ def test_scoped_records_artifacts_and_index_do_not_cross_apps(tmp_path):
 
     assert [record.id for record in store.query(alpha, CLAIM, COMMIT)] == [alpha_id]
     assert [record.id for record in store.query(beta, CLAIM, COMMIT)] == [beta_id]
-    assert [record.id for record in store.query_legacy(CLAIM, COMMIT)] == [legacy_id]
-    assert alpha_id != beta_id != legacy_id
+    # Scoped ids are scope-derived, distinct from the legacy bare-key hash.
+    assert alpha_id != beta_id != stable_id("ev", "run-1:issue")
 
-    proposal = store.write_proposal(alpha, "proposal-1", "assert_fact", CLAIM, COMMIT)
-    assert store.proposals(beta) == []
-    assert store.proposals(alpha) == [proposal]
+    store.write_proposal(alpha, "proposal-1", "assert_fact", CLAIM, COMMIT)
 
     digest = store.write_artifact(alpha, b"fixture-bytes")
     assert store.read_artifact(alpha, digest) == b"fixture-bytes"
@@ -53,9 +52,63 @@ def test_scoped_records_artifacts_and_index_do_not_cross_apps(tmp_path):
     assert legacy.cache_path(COMMIT) == cache / COMMIT / "index.json"
     assert scoped.cache_path(COMMIT) == alpha_index
 
-    for action in ("retrieval", "proposals", "execution"):
-        with pytest.raises(NamespaceError, match=action):
-            admit_new_app(None, action)
+
+def test_production_memory_store_wires_scoped_scip_indexer(tmp_path):
+    alpha = AppScope(app_id="alpha", repo_id=11)
+    cache = tmp_path / "scip-cache"
+    settings = Settings(
+        scip_repo_path=str(tmp_path / "repo"),
+        scip_project_name="demo",
+        scip_cache_dir=str(cache),
+        app_namespace_dir=str(tmp_path / "catalog"),
+    )
+    unscoped = MemoryStore(settings)
+    assert unscoped.scip_indexer is not None
+    assert unscoped.scip_indexer.cache_path(COMMIT) == cache / COMMIT / "index.json"
+
+    scoped = MemoryStore(settings, app_scope=alpha)
+    assert scoped.scip_indexer is not None
+    assert scoped.scip_indexer.cache_path(COMMIT) == (
+        cache / "apps" / "11" / "alpha" / COMMIT / "index.json"
+    )
+
+    via_factory = unscoped.scip_indexer_for_scope(alpha)
+    assert via_factory is not None
+    assert via_factory.cache_path(COMMIT) == scoped.scip_indexer.cache_path(COMMIT)
+
+
+def test_idempotency_replay_and_conflict_including_op(tmp_path):
+    store = NamespaceStore(tmp_path / "catalog")
+    alpha = AppScope(app_id="alpha", repo_id=11)
+
+    proposal_id = store.write_proposal(
+        alpha, "proposal-1", "assert_fact", CLAIM, COMMIT
+    )
+    # Identical reuse replays the same id.
+    assert (
+        store.write_proposal(alpha, "proposal-1", "assert_fact", CLAIM, COMMIT)
+        == proposal_id
+    )
+    # Same key, different op: conflict, original preserved.
+    with pytest.raises(NamespaceConflict):
+        store.write_proposal(alpha, "proposal-1", "close_fact", CLAIM, COMMIT)
+    stored = json.loads(
+        (
+            tmp_path
+            / "catalog"
+            / "apps"
+            / "11"
+            / "alpha"
+            / "proposals"
+            / f"{proposal_id}.json"
+        ).read_text(encoding="utf-8")
+    )
+    assert stored["op"] == "assert_fact"
+
+    record_id = store.write_record(alpha, "run-1", CLAIM, COMMIT)
+    assert store.write_record(alpha, "run-1", CLAIM, COMMIT) == record_id
+    with pytest.raises(NamespaceConflict):
+        store.write_record(alpha, "run-1", "different claim", COMMIT)
 
 
 @pytest.mark.anyio
@@ -117,3 +170,61 @@ async def test_namespace_api_rejects_a_missing_scope_and_isolates_reads(tmp_path
         )
         assert visible.status_code == 200
         assert base64.b64decode(visible.json()["content_base64"]) == b"bytes"
+
+        # Same idempotency key with a different op is a 409, not an overwrite.
+        first_proposal = await client.post(
+            "/v1/apps/proposals",
+            json={"scope": alpha, "op": "assert_fact", **body},
+        )
+        assert first_proposal.status_code == 201
+        conflict = await client.post(
+            "/v1/apps/proposals",
+            json={"scope": alpha, "op": "close_fact", **body},
+        )
+        assert conflict.status_code == 409
+
+
+@pytest.mark.anyio
+async def test_namespace_routes_return_503_when_unconfigured(monkeypatch):
+    monkeypatch.delenv("APP_NAMESPACE_DIR", raising=False)
+    monkeypatch.setattr(main, "namespace_store", None)
+    monkeypatch.setattr(
+        main.store,
+        "settings",
+        dataclasses.replace(main.store.settings, app_namespace_dir=None),
+    )
+    alpha = {"app_id": "alpha", "repo_id": 11}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=main.app), base_url="http://test"
+    ) as client:
+        admission = await client.post("/v1/apps/admission", json={"scope": alpha})
+        assert admission.status_code == 503
+        records = await client.post(
+            "/v1/apps/records",
+            json={
+                "scope": alpha,
+                "idempotency_key": "run-1",
+                "claim": CLAIM,
+                "commit": COMMIT,
+            },
+        )
+        assert records.status_code == 503
+        proposals = await client.post(
+            "/v1/apps/proposals",
+            json={
+                "scope": alpha,
+                "idempotency_key": "run-1",
+                "op": "assert_fact",
+                "claim": CLAIM,
+                "commit": COMMIT,
+            },
+        )
+        assert proposals.status_code == 503
+        artifact = await client.post(
+            "/v1/apps/artifacts",
+            json={
+                "scope": alpha,
+                "content_base64": base64.b64encode(b"bytes").decode(),
+            },
+        )
+        assert artifact.status_code == 503

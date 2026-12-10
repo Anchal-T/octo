@@ -9,7 +9,13 @@ from typing import Any
 
 import psycopg
 from agentteam_common import Settings, closure_id, stable_id
-from agentteam_contracts import EventWrite, ProposalWrite, RoundWrite, RunWrite
+from agentteam_contracts import (
+    AppScope,
+    EventWrite,
+    ProposalWrite,
+    RoundWrite,
+    RunWrite,
+)
 from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
@@ -38,20 +44,33 @@ class RoundConflict(Exception):
 
 
 class MemoryStore:
-    def __init__(self, settings: Settings | None = None) -> None:
+    def __init__(
+        self, settings: Settings | None = None, app_scope: AppScope | None = None
+    ) -> None:
         self.settings = settings or Settings.from_env()
+        self.app_scope = app_scope
         self.scip_indexer: ScipIndexer | None = None
         if self.settings.scip_repo_path:
-            if not self.settings.scip_project_name:
-                raise ValueError("SCIP_PROJECT_NAME is required with SCIP_REPO_PATH")
-            cache_dir = self.settings.scip_cache_dir or str(
-                Path.home() / ".cache" / "agent-team" / "scip"
-            )
-            self.scip_indexer = ScipIndexer(
-                self.settings.scip_repo_path,
-                cache_dir,
-                self.settings.scip_project_name,
-            )
+            self.scip_indexer = self._build_scip_indexer(app_scope)
+
+    def _build_scip_indexer(self, scope: AppScope | None) -> ScipIndexer:
+        if not self.settings.scip_project_name:
+            raise ValueError("SCIP_PROJECT_NAME is required with SCIP_REPO_PATH")
+        cache_dir = self.settings.scip_cache_dir or str(
+            Path.home() / ".cache" / "agent-team" / "scip"
+        )
+        return ScipIndexer(
+            self.settings.scip_repo_path or "",
+            cache_dir,
+            self.settings.scip_project_name,
+            namespace=scope,
+        )
+
+    def scip_indexer_for_scope(self, scope: AppScope) -> ScipIndexer | None:
+        """Production construction path for a scoped indexer (no caller yet)."""
+        if not self.settings.scip_repo_path:
+            return None
+        return self._build_scip_indexer(scope)
 
     def _connect(self) -> psycopg.Connection[Any]:
         conn = psycopg.connect(

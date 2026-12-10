@@ -55,9 +55,13 @@ class Manifest(Contract):
     anchor_fallback: Literal["file"]
     provenance: dict[str, Provenance]
 
+    @property
+    def scope(self) -> AppScope:
+        return AppScope(app_id=self.app_id, repo_id=self.repo_id)
+
 
 def compile_manifest(detection: Detection, *, app_id: str, repo_id: int) -> Manifest:
-    AppScope(app_id=app_id, repo_id=repo_id)
+    scope = AppScope(app_id=app_id, repo_id=repo_id)
     recipe = _recipe(detection)
     root = _root(detection)
     components = detection.components or ([root] if root is not None else [])
@@ -66,8 +70,8 @@ def compile_manifest(detection: Detection, *, app_id: str, repo_id: int) -> Mani
     conflicts = sorted(detection.conflicts)
     body: dict[str, Any] = {
         "schema_version": 1,
-        "app_id": app_id,
-        "repo_id": repo_id,
+        "app_id": scope.app_id,
+        "repo_id": scope.repo_id,
         "source_sha": detection.source_sha,
         "root": root,
         "recipe": recipe,
@@ -152,6 +156,8 @@ def _recipe(detection: Detection) -> str | None:
         detection.dockerfiles or detection.pyprojects or detection.packages
     ):
         return None
+    if "compose_ignores_source_dockerfile" in detection.conflicts:
+        return None
     if detection.compose_builds:
         return "compose"
     if detection.dockerfiles:
@@ -168,7 +174,7 @@ def _recipe(detection: Detection) -> str | None:
 def _root(detection: Detection) -> str | None:
     if detection.workspace_ambiguous or "workspace_unmatched" in detection.conflicts:
         return None
-    if len(detection.components) == 1:
+    if len(detection.components) == 1 and not detection.mixed_recipes:
         return detection.components[0]
     parents = {
         item.path.rsplit("/", 1)[0] if "/" in item.path else "."
@@ -188,7 +194,7 @@ def _provenance(
         "/schema_version": ("inferred", "manifest schema convention", []),
         "/app_id": ("inferred", "registered by the operator", []),
         "/repo_id": ("inferred", "registered by the operator", []),
-        "/source_sha": ("detected", "git HEAD", [detection.head.token()]),
+        "/source_sha": ("detected", "git HEAD", [detection.head.evidence_string()]),
         "/test_argv": (
             "guessed",
             "package scripts are not commands until approval supplies argv",
@@ -239,19 +245,23 @@ def _root_note(root: str | None, detection: Detection) -> tuple[str, str, list[s
         return (
             "guessed",
             "more than one workspace package",
-            _conflict_tokens(detection, "workspace_ambiguity"),
+            _conflict_evidence_strings(detection, "workspace_ambiguity"),
         )
     if root is None:
         return ("guessed", "no single application root", [])
     evidence = [
-        item.token()
+        item.evidence_string()
         for item in [*detection.pyprojects, *detection.packages]
         if item.path == "package.json"
         or item.path == "pyproject.toml"
         or item.path.startswith(f"{root}/")
         or root == "."
     ]
-    return ("detected", "package manifest", evidence[:1] or [detection.head.token()])
+    return (
+        "detected",
+        "package manifest",
+        evidence[:1] or [detection.head.evidence_string()],
+    )
 
 
 def _recipe_note(
@@ -261,7 +271,7 @@ def _recipe_note(
         return (
             "inferred",
             "source recipe left unset because the scan found a conflict",
-            _all_conflict_tokens(detection),
+            _all_conflict_evidence_strings(detection),
         )
     if recipe is None:
         return ("guessed", "no supported build recipe", [])
@@ -274,7 +284,7 @@ def _recipe_note(
     return (
         "inferred",
         f"{recipe} recipe from repository files",
-        [item.token() for item in evidence[:1]],
+        [item.evidence_string() for item in evidence[:1]],
     )
 
 
@@ -287,9 +297,13 @@ def _file_list(
     if not files:
         notes[pointer] = ("inferred", f"no {label}", [])
         return
-    notes[pointer] = ("detected", f"{label}s", [item.token() for item in files])
+    notes[pointer] = (
+        "detected",
+        f"{label}s",
+        [item.evidence_string() for item in files],
+    )
     for index, item in enumerate(files):
-        notes[f"{pointer}/{index}"] = ("detected", label, [item.token()])
+        notes[f"{pointer}/{index}"] = ("detected", label, [item.evidence_string()])
 
 
 def _pair_list(
@@ -301,9 +315,13 @@ def _pair_list(
     if not pairs:
         notes[pointer] = ("inferred", f"no {label}", [])
         return
-    notes[pointer] = ("detected", f"{label}s", [item.token() for _key, item in pairs])
+    notes[pointer] = (
+        "detected",
+        f"{label}s",
+        [item.evidence_string() for _key, item in pairs],
+    )
     for index, (_key, item) in enumerate(pairs):
-        notes[f"{pointer}/{index}"] = ("detected", label, [item.token()])
+        notes[f"{pointer}/{index}"] = ("detected", label, [item.evidence_string()])
 
 
 def _port_list(
@@ -325,10 +343,14 @@ def _port_list(
     notes["/ports"] = (
         "detected",
         "declared ports",
-        [item.token() for _port, item in unique],
+        [item.evidence_string() for _port, item in unique],
     )
     for index, (_port, item) in enumerate(unique):
-        notes[f"/ports/{index}"] = ("detected", "declared port", [item.token()])
+        notes[f"/ports/{index}"] = (
+            "detected",
+            "declared port",
+            [item.evidence_string()],
+        )
 
 
 def _language_list(
@@ -341,13 +363,13 @@ def _language_list(
     notes["/languages"] = (
         "detected",
         "source languages",
-        [detection.languages[language].token() for language in languages],
+        [detection.languages[language].evidence_string() for language in languages],
     )
     for index, language in enumerate(languages):
         notes[f"/languages/{index}"] = (
             "detected",
             "source language",
-            [detection.languages[language].token()],
+            [detection.languages[language].evidence_string()],
         )
 
 
@@ -361,13 +383,13 @@ def _conflict_list(
     notes["/conflicts"] = (
         "detected",
         "detection conflicts",
-        _all_conflict_tokens(detection),
+        _all_conflict_evidence_strings(detection),
     )
     for index, code in enumerate(codes):
         notes[f"/conflicts/{index}"] = (
             "detected",
             code,
-            _conflict_tokens(detection, code),
+            _conflict_evidence_strings(detection, code),
         )
 
 
@@ -383,40 +405,52 @@ def _list_note(
         return
     notes[pointer] = ("detected", label, evidence)
     for index, _value in enumerate(values):
-        token = (
+        evidence_string = (
             evidence[index]
             if index < len(evidence)
             else (evidence[-1] if evidence else "")
         )
-        notes[f"{pointer}/{index}"] = ("detected", label, [token] if token else [])
+        notes[f"{pointer}/{index}"] = (
+            "detected",
+            label,
+            [evidence_string] if evidence_string else [],
+        )
 
 
 def _component_evidence(detection: Detection) -> list[str]:
     if detection.components:
-        tokens = []
+        evidence_strings = []
         for component in detection.components:
             match = [
-                item.token()
+                item.evidence_string()
                 for item in detection.packages
                 if item.path == f"{component}/package.json"
                 or (component == "." and item.path == "package.json")
             ]
-            tokens.append(match[0] if match else detection.head.token())
-        return tokens
+            evidence_strings.append(
+                match[0] if match else detection.head.evidence_string()
+            )
+        return evidence_strings
     if detection.packages:
-        return [detection.packages[0].token()]
+        return [detection.packages[0].evidence_string()]
     if detection.pyprojects:
-        return [detection.pyprojects[0].token()]
+        return [detection.pyprojects[0].evidence_string()]
     return []
 
 
-def _conflict_tokens(detection: Detection, code: str) -> list[str]:
-    return sorted({item.token() for item in detection.conflicts.get(code, [])})
-
-
-def _all_conflict_tokens(detection: Detection) -> list[str]:
+def _conflict_evidence_strings(detection: Detection, code: str) -> list[str]:
     return sorted(
-        {item.token() for evidence in detection.conflicts.values() for item in evidence}
+        {item.evidence_string() for item in detection.conflicts.get(code, [])}
+    )
+
+
+def _all_conflict_evidence_strings(detection: Detection) -> list[str]:
+    return sorted(
+        {
+            item.evidence_string()
+            for evidence in detection.conflicts.values()
+            for item in evidence
+        }
     )
 
 

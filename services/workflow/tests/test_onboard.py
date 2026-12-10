@@ -240,3 +240,111 @@ def test_detect_cli_stages_the_pending_revision(tmp_path: Path, capsys):
         )
         == 1
     )
+
+
+def test_unstaged_worktree_edit_does_not_change_detection(tmp_path: Path):
+    (tmp_path / "package.json").write_text(json.dumps({"name": "demo"}))
+    (tmp_path / "Dockerfile").write_text("FROM node:20\nEXPOSE 8080\n")
+    (tmp_path / ".env.example").write_text("PUBLIC_EXAMPLE=example\n")
+    _commit(tmp_path)
+    before = _manifest(tmp_path)
+
+    # Unstaged edits only: nothing below is added to the git index.
+    (tmp_path / "package.json").write_text(
+        json.dumps({"name": "demo", "workspaces": ["apps/*"]})
+    )
+    (tmp_path / "Dockerfile").write_text("FROM node:20\nEXPOSE 9999\n")
+    (tmp_path / ".env.example").write_text(
+        "PUBLIC_EXAMPLE=example\nUNSTAGED_KEY=example\n"
+    )
+
+    after = _manifest(tmp_path)
+    assert after.model_dump(mode="json") == before.model_dump(mode="json")
+    assert after.ports == [8080]
+    assert after.env_keys == ["PUBLIC_EXAMPLE"]
+    assert after.conflicts == []
+    validate_manifest(after)
+
+
+def test_mixed_python_and_node_manifests_are_a_conflict(tmp_path: Path):
+    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'example'\n")
+    (tmp_path / "package.json").write_text(json.dumps({"name": "demo"}))
+    _commit(tmp_path)
+
+    manifest = _manifest(tmp_path)
+
+    assert manifest.recipe is None
+    assert "mixed_recipes" in manifest.conflicts
+    validate_manifest(manifest)
+
+
+def test_mixed_python_and_workspace_node_manifests_are_a_conflict(tmp_path: Path):
+    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'example'\n")
+    (tmp_path / "package.json").write_text(
+        json.dumps({"private": True, "workspaces": ["apps/*"]})
+    )
+    (tmp_path / "apps" / "web").mkdir(parents=True)
+    (tmp_path / "apps" / "web" / "package.json").write_text(json.dumps({"name": "web"}))
+    _commit(tmp_path)
+
+    manifest = _manifest(tmp_path)
+
+    assert manifest.recipe is None
+    assert manifest.root is None
+    assert "mixed_recipes" in manifest.conflicts
+    validate_manifest(manifest)
+
+
+def test_compose_build_to_missing_dockerfile_is_a_conflict(tmp_path: Path):
+    (tmp_path / "compose.yaml").write_text(
+        "services:\n  web:\n    build:\n      context: .\n      dockerfile: Dockerfile.missing\n"
+    )
+    _commit(tmp_path)
+
+    manifest = _manifest(tmp_path)
+
+    assert "compose_ignores_source_dockerfile" in manifest.conflicts
+    assert manifest.recipe is None
+    validate_manifest(manifest)
+
+
+def test_compose_build_to_tracked_dockerfile_is_not_a_compose_conflict(
+    tmp_path: Path,
+):
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "Dockerfile").write_text("FROM python:3.12\nEXPOSE 8080\n")
+    (tmp_path / "compose.yaml").write_text("services:\n  web:\n    build: ./app\n")
+    _commit(tmp_path)
+
+    manifest = _manifest(tmp_path)
+
+    assert "compose_ignores_source_dockerfile" not in manifest.conflicts
+    assert manifest.recipe == "compose"
+    validate_manifest(manifest)
+
+
+def test_compose_build_resolves_relative_to_the_compose_file(tmp_path: Path):
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "Dockerfile.web").write_text("FROM node:20\nEXPOSE 3000\n")
+    (tmp_path / "deploy").mkdir()
+    (tmp_path / "deploy" / "compose.yaml").write_text(
+        "services:\n  web:\n    build:\n      context: ../app\n      dockerfile: Dockerfile.web\n"
+    )
+    _commit(tmp_path)
+
+    manifest = _manifest(tmp_path)
+
+    assert "compose_ignores_source_dockerfile" not in manifest.conflicts
+    assert manifest.recipe == "compose"
+    validate_manifest(manifest)
+
+
+def test_manifest_exposes_its_validated_scope(tmp_path: Path):
+    (tmp_path / "package.json").write_text(json.dumps({"name": "demo"}))
+    _commit(tmp_path)
+
+    manifest = _manifest(tmp_path)
+
+    assert manifest.scope.app_id == "demo"
+    assert manifest.scope.repo_id == 5
+    assert "scope" not in manifest.model_dump(mode="json")

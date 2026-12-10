@@ -156,7 +156,7 @@ tables, sequences and contracts still apply, they just live inside services.
 |---|---|---|
 | `github` | GitHub polling, PR evidence comment, commit status, PR review → approval; its polling cursor | 1 |
 | `workflow` | Restate handlers: issue run (triage → repro → fix → test → PR), round, area. Runs the Docker sandbox at first | 1 |
-| `memory` | **Single writer** of facts, closures, proposals, rounds (XTDB) and vectors (LanceDB); the BSP commit; retrieval. Runs code indexing (SCIP, symbol diff, `on_push`) at first | 1 |
+| `memory` | **Single writer** of facts, closures, BSP proposals, rounds (XTDB) and vectors (LanceDB); the BSP commit; retrieval. Runs code indexing (SCIP, symbol diff, `on_push`) at first. New-app namespace records under `APP_NAMESPACE_DIR` are a non-XTDB isolation catalog (§3.2 carve-out) | 1 |
 | `models` | Model router, quota, response cache in front of `llama-server` (GPU/Kaggle) and free API tiers | 1 |
 | `code-index` | Split out of `memory` later | later |
 | `sandbox` | Split out of `workflow` later | later |
@@ -168,10 +168,15 @@ needs them; each already has a reserved name here.
 
 ### 3.2 Data ownership
 
-- **`memory` is the only service that writes facts, closures, proposals and
+- **`memory` is the only service that writes facts, closures, BSP proposals and
   rounds.** A BSP round must commit as **one local XTDB transaction** inside
   `memory`. Other services send proposals through `memory`'s API. Never add a
   second writer to these tables and never split a round across services.
+- **Carve-out (2026-12-10 Decision "V2 manifest detection defaults" + Memory.md
+  V2 section):** new-app namespace records under `APP_NAMESPACE_DIR` are an
+  app-scoped isolation catalog — not BSP proposals, not facts, not XTDB rows,
+  and never part of the P1 sync transaction. `memory` remains the single XTDB
+  writer for facts, closures, BSP proposals and rounds.
 - Small, isolated state may be owned elsewhere (e.g. `intake`'s PII vault,
   `github`'s polling cursor) because nothing commits together with it.
 - Other services may read through `memory`'s API (or read-only views if

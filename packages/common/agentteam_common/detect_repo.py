@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import posixpath
 import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
 import yaml
 
@@ -35,13 +37,18 @@ class DetectError(ValueError):
     pass
 
 
+class TrackedFile(NamedTuple):
+    path: str
+    blob: str
+
+
 @dataclass(frozen=True)
 class Evidence:
     path: str
     line: int
     blob: str
 
-    def token(self) -> str:
+    def evidence_string(self) -> str:
         return f"{self.path}:{self.line}:{self.blob}"
 
 
@@ -79,8 +86,11 @@ def detect_repository(root: str | Path) -> Detection:
         head=Evidence("HEAD", 1, head),
     )
     package_dirs: set[str] = set()
+    tracked_paths = {item.path for item in tracked}
     workspace_decls: list[tuple[Evidence, list[str]]] = []
-    for path, blob in tracked:
+    for tracked_file in tracked:
+        path = tracked_file.path
+        blob = tracked_file.blob
         name = path.rsplit("/", 1)[-1]
         evidence = Evidence(path, 1, blob)
         if _is_secret_env(path):
@@ -93,16 +103,16 @@ def detect_repository(root: str | Path) -> Detection:
             detection.lockfiles.append(evidence)
         if _is_dockerfile(name):
             detection.dockerfiles.append(evidence)
-            _read_dockerfile(repo, detection, path, blob)
+            _read_dockerfile(repo, detection, tracked_file)
         if name in _COMPOSE_NAMES:
             detection.compose_files.append(evidence)
-            _read_compose(repo, detection, path, blob)
+            _read_compose(repo, detection, tracked_file, tracked_paths)
         if name == "pyproject.toml":
             detection.pyprojects.append(evidence)
         if name == "package.json":
             detection.packages.append(evidence)
             package_dirs.add(_parent(path))
-            _read_package(repo, workspace_decls, path, blob)
+            _read_package(repo, workspace_decls, tracked_file)
     _read_env_examples(repo, detection, tracked)
     _apply_workspaces(detection, package_dirs, workspace_decls)
     _apply_components(detection)
@@ -119,13 +129,13 @@ def detect_repository(root: str | Path) -> Detection:
     return detection
 
 
-def _tracked(root: Path) -> list[tuple[str, str]]:
+def _tracked(root: Path) -> list[TrackedFile]:
     result = subprocess.run(
         ["git", "-C", str(root), "ls-files", "-s", "-z"],
         check=True,
         capture_output=True,
     )
-    files: list[tuple[str, str]] = []
+    files: list[TrackedFile] = []
     for record in result.stdout.split(b"\0"):
         if not record:
             continue
@@ -135,7 +145,7 @@ def _tracked(root: Path) -> list[tuple[str, str]]:
             continue
         if parts[0].decode() not in {"100644", "100755"}:
             continue
-        files.append((path_bytes.decode(), parts[1].decode().lower()))
+        files.append(TrackedFile(path_bytes.decode(), parts[1].decode().lower()))
     return files
 
 
@@ -151,19 +161,41 @@ def _head(root: Path) -> str:
     return result.stdout.strip().lower()
 
 
-def _read(root: Path, relative: str) -> str | None:
-    path = (root / relative).resolve()
-    try:
-        path.relative_to(root.resolve())
-    except ValueError:
+def _read_blob(root: Path, tracked_file: TrackedFile) -> str | None:
+    result = subprocess.run(
+        ["git", "-C", str(root), "cat-file", "-p", tracked_file.blob],
+        check=False,
+        capture_output=True,
+    )
+    if result.returncode != 0 or len(result.stdout) > 1_000_000:
         return None
-    if path.is_symlink() or not path.is_file() or path.stat().st_size > 1_000_000:
-        return None
-    return path.read_text(encoding="utf-8", errors="replace")
+    return result.stdout.decode(encoding="utf-8", errors="replace")
 
 
-def _read_compose(root: Path, detection: Detection, path: str, blob: str) -> None:
-    text = _read(root, path)
+def _resolved_compose_dockerfile(build: object, compose_path: str) -> str | None:
+    if isinstance(build, str):
+        context: object = build
+        dockerfile: object = "Dockerfile"
+    elif isinstance(build, dict):
+        context = build.get("context", ".")
+        dockerfile = build.get("dockerfile", "Dockerfile")
+    else:
+        return None
+    if not isinstance(context, str) or not isinstance(dockerfile, str):
+        return None
+    compose_dir = _parent(compose_path)
+    return posixpath.normpath(posixpath.join(compose_dir, context, dockerfile))
+
+
+def _read_compose(
+    root: Path,
+    detection: Detection,
+    tracked_file: TrackedFile,
+    tracked_paths: set[str],
+) -> None:
+    path = tracked_file.path
+    blob = tracked_file.blob
+    text = _read_blob(root, tracked_file)
     if text is None:
         _add(detection.conflicts, "unreadable_compose", Evidence(path, 1, blob))
         return
@@ -185,6 +217,14 @@ def _read_compose(root: Path, detection: Detection, path: str, blob: str) -> Non
             image = service.get("image")
             if has_build:
                 detection.compose_builds = True
+                resolved = _resolved_compose_dockerfile(service.get("build"), path)
+                if resolved not in tracked_paths:
+                    line = _line_containing(text, "build")
+                    _add(
+                        detection.conflicts,
+                        "compose_ignores_source_dockerfile",
+                        Evidence(path, line, blob),
+                    )
             elif isinstance(image, str) and image:
                 detection.image_only = True
                 line = _line_containing(text, image)
@@ -198,8 +238,10 @@ def _read_compose(root: Path, detection: Detection, path: str, blob: str) -> Non
                 detection.ports.append((port, Evidence(path, line, blob)))
 
 
-def _read_dockerfile(root: Path, detection: Detection, path: str, blob: str) -> None:
-    text = _read(root, path)
+def _read_dockerfile(
+    root: Path, detection: Detection, tracked_file: TrackedFile
+) -> None:
+    text = _read_blob(root, tracked_file)
     if text is None:
         return
     for index, line in enumerate(text.splitlines(), 1):
@@ -209,16 +251,20 @@ def _read_dockerfile(root: Path, detection: Detection, path: str, blob: str) -> 
         for token in stripped.split()[1:]:
             number = token.split("/", 1)[0]
             if number.isdigit():
-                detection.ports.append((int(number), Evidence(path, index, blob)))
+                detection.ports.append(
+                    (
+                        int(number),
+                        Evidence(tracked_file.path, index, tracked_file.blob),
+                    )
+                )
 
 
 def _read_package(
     root: Path,
     declarations: list[tuple[Evidence, list[str]]],
-    path: str,
-    blob: str,
+    tracked_file: TrackedFile,
 ) -> None:
-    text = _read(root, path)
+    text = _read_blob(root, tracked_file)
     if text is None:
         return
     try:
@@ -231,7 +277,14 @@ def _read_package(
     if patterns is None:
         return
     declarations.append(
-        (Evidence(path, _line_containing(text, "workspaces"), blob), patterns)
+        (
+            Evidence(
+                tracked_file.path,
+                _line_containing(text, "workspaces"),
+                tracked_file.blob,
+            ),
+            patterns,
+        )
     )
 
 
@@ -284,9 +337,7 @@ def _expand_workspace(pattern: str, package_dirs: set[str]) -> list[str]:
 
 
 def _apply_components(detection: Detection) -> None:
-    if detection.components:
-        return
-    if len(detection.pyprojects) > 0 and len(detection.packages) > 0:
+    if detection.pyprojects and detection.packages:
         detection.mixed_recipes = True
         _add(detection.conflicts, "mixed_recipes", detection.pyprojects[0])
         _add(detection.conflicts, "mixed_recipes", detection.packages[0])
@@ -363,13 +414,13 @@ def _add(conflicts: dict[str, list[Evidence]], code: str, evidence: Evidence) ->
 
 
 def _read_env_examples(
-    root: Path, detection: Detection, tracked: list[tuple[str, str]]
+    root: Path, detection: Detection, tracked: list[TrackedFile]
 ) -> None:
     seen: set[str] = set()
-    for path, blob in tracked:
-        if not _is_env_example(path):
+    for tracked_file in tracked:
+        if not _is_env_example(tracked_file.path):
             continue
-        text = _read(root, path)
+        text = _read_blob(root, tracked_file)
         if text is None:
             continue
         for index, line in enumerate(text.splitlines(), 1):
@@ -377,7 +428,9 @@ def _read_env_examples(
             if key is None or key in seen:
                 continue
             seen.add(key)
-            detection.env_keys.append((key, Evidence(path, index, blob)))
+            detection.env_keys.append(
+                (key, Evidence(tracked_file.path, index, tracked_file.blob))
+            )
 
 
 def _env_key(line: str) -> str | None:
