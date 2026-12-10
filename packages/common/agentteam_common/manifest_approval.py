@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import fcntl
 import json
+import os
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from .atomic_write import publish_bytes_atomically
@@ -20,50 +24,85 @@ class ApprovalStore:
 
     def stage(self, manifest: Manifest) -> str:
         validate_manifest(manifest)
-        scope = manifest.scope
         digest = manifest_digest(manifest)
-        folder = self._folder(scope.app_id)
+        folder = self._folder(manifest.scope.app_id)
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        pending = folder / "pending.json"
         approved = folder / "approved.json"
-        if approved.is_file():
-            current = json.loads(approved.read_text(encoding="utf-8"))
-            if current.get("digest") != digest:
-                approved.unlink()
-        publish_bytes_atomically(
-            folder / "pending.json",
-            _json_bytes(
-                {
-                    "digest": digest,
-                    "manifest": manifest.model_dump(mode="json"),
-                }
-            ),
-        )
+        with self._locked(folder, exclusive=True) as directory_fd:
+            # Revoke before publication so an interrupted stage cannot revive
+            # an old approval when its digest becomes pending again.
+            if (
+                self._read_digest(pending) != digest
+                or self._read_digest(approved) != digest
+            ):
+                approved.unlink(missing_ok=True)
+                os.fsync(directory_fd)
+            publish_bytes_atomically(
+                pending,
+                _json_bytes(
+                    {
+                        "digest": digest,
+                        "manifest": manifest.model_dump(mode="json"),
+                    }
+                ),
+            )
+            os.fsync(directory_fd)
         return digest
 
     def pending_digest(self, app_id: str) -> str | None:
-        path = self._folder(app_id) / "pending.json"
-        if not path.is_file():
-            return None
-        return str(json.loads(path.read_text(encoding="utf-8"))["digest"])
+        return self._read_digest(self._folder(app_id) / "pending.json")
 
     def approve(self, app_id: str, digest: str) -> None:
-        if self.pending_digest(app_id) != digest:
+        folder = self._folder(app_id)
+        if not folder.is_dir():
             raise ApprovalError("digest does not match the pending revision")
-        publish_bytes_atomically(
-            self._folder(app_id) / "approved.json",
-            _json_bytes({"digest": digest}),
-        )
+        with self._locked(folder, exclusive=True) as directory_fd:
+            pending = self._read_digest(folder / "pending.json")
+            if pending is None or pending != digest:
+                raise ApprovalError("digest does not match the pending revision")
+            publish_bytes_atomically(
+                folder / "approved.json",
+                _json_bytes({"digest": digest}),
+            )
+            os.fsync(directory_fd)
 
     def allows(self, app_id: str, digest: str) -> bool:
-        path = self._folder(app_id) / "approved.json"
-        if not path.is_file():
+        folder = self._folder(app_id)
+        if not folder.is_dir():
             return False
-        return json.loads(path.read_text(encoding="utf-8")).get("digest") == digest
+        with self._locked(folder, exclusive=False):
+            pending = self._read_digest(folder / "pending.json")
+            return (
+                pending is not None
+                and pending == digest
+                and self._read_digest(folder / "approved.json") == digest
+            )
 
     def _folder(self, app_id: str) -> Path:
         if not isinstance(app_id, str) or _APP_ID_PATTERN.fullmatch(app_id) is None:
             raise ApprovalError("invalid app id")
         return self.root / app_id
+
+    @contextmanager
+    def _locked(self, folder: Path, *, exclusive: bool) -> Iterator[int]:
+        fd = os.open(folder, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+            yield fd
+        finally:
+            os.close(fd)
+
+    @staticmethod
+    def _read_digest(path: Path) -> str | None:
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            return None
+        if not isinstance(payload, dict):
+            return None
+        digest = payload.get("digest")
+        return digest if isinstance(digest, str) and digest else None
 
 
 def _json_bytes(payload: dict[str, object]) -> bytes:
