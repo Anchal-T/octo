@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
 import posixpath
 import re
 import subprocess
@@ -130,11 +131,7 @@ def detect_repository(root: str | Path) -> Detection:
 
 
 def _tracked(root: Path, source_sha: str) -> list[TrackedFile]:
-    result = subprocess.run(
-        ["git", "-C", str(root), "ls-tree", "-r", "-z", source_sha],
-        check=True,
-        capture_output=True,
-    )
+    result = _read_git(root, "ls-tree", "-r", "-z", source_sha)
     files: list[TrackedFile] = []
     for record in result.stdout.split(b"\0"):
         if not record:
@@ -150,26 +147,30 @@ def _tracked(root: Path, source_sha: str) -> list[TrackedFile]:
 
 
 def _head(root: Path) -> str:
-    result = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "--verify", "HEAD"],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    result = _read_git(root, "rev-parse", "--verify", "HEAD", check=False)
     if result.returncode != 0:
         raise DetectError("repository has no commits")
-    return result.stdout.strip().lower()
+    return result.stdout.decode("ascii").strip().lower()
 
 
 def _read_blob(root: Path, tracked_file: TrackedFile) -> str | None:
-    result = subprocess.run(
-        ["git", "-C", str(root), "cat-file", "-p", tracked_file.blob],
-        check=False,
-        capture_output=True,
-    )
+    result = _read_git(root, "cat-file", "-p", tracked_file.blob, check=False)
     if result.returncode != 0 or len(result.stdout) > 1_000_000:
         return None
     return result.stdout.decode(encoding="utf-8", errors="replace")
+
+
+def _read_git(
+    root: Path, *args: str, check: bool = True
+) -> subprocess.CompletedProcess[bytes]:
+    # A partial clone must not acquire missing objects during a local scan.
+    # The empty protocol allowlist also covers Git versions without no-lazy-fetch.
+    return subprocess.run(
+        ["git", "--no-replace-objects", "-C", str(root), *args],
+        check=check,
+        capture_output=True,
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""},
+    )
 
 
 def _resolved_compose_dockerfile(build: object, compose_path: str) -> str | None:

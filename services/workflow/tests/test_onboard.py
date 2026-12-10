@@ -446,3 +446,102 @@ def test_staged_index_edit_does_not_change_detection(tmp_path: Path):
     assert after.recipe == "docker"
     assert after.conflicts == []
     validate_manifest(after)
+
+
+def _runtime_args(
+    repo: Path, approvals: ApprovalStore, digest: str, repo_id: str = "5"
+) -> list[str]:
+    return [
+        "plan-runtime",
+        str(repo),
+        "--store",
+        str(approvals.root),
+        "--app-id",
+        "demo",
+        "--repo-id",
+        repo_id,
+        "--digest",
+        digest,
+    ]
+
+
+@pytest.mark.parametrize("context", [".", "app"])
+def test_plan_runtime_requires_matching_approval(tmp_path, capsys, context):
+    repo = tmp_path / "repo"
+    source_root = repo / context
+    source_root.mkdir(parents=True)
+    if context == "app":
+        (source_root / "pyproject.toml").write_text("[project]\nname = 'demo'\n")
+    dockerfile = source_root / "Dockerfile"
+    dockerfile.write_text("FROM scratch\nEXPOSE 8080\n")
+    _commit(repo)
+    manifest = _manifest(repo)
+    approvals = ApprovalStore(tmp_path / "approvals")
+    digest = approvals.stage(manifest)
+    args = _runtime_args(repo, approvals, digest)
+
+    assert run_cli(args) == 1
+    assert "not approved" in capsys.readouterr().err
+    approvals.approve("demo", digest)
+    assert run_cli(args) == 0
+    output = capsys.readouterr().out
+    assert json.loads(output) == {
+        "schema_version": 1,
+        "app_id": "demo",
+        "repo_id": 5,
+        "source_sha": manifest.source_sha,
+        "manifest_digest": digest,
+        "dockerfile": dockerfile.relative_to(repo).as_posix(),
+        "build_context": context,
+        "required_policy": {
+            "egress": "blocked",
+            "dependency_acquisition": "cache_only",
+        },
+    }
+
+    dockerfile.write_text("FROM scratch\nEXPOSE 9999\n")
+    subprocess.run(
+        ["git", "add", dockerfile.relative_to(repo).as_posix()],
+        cwd=repo,
+        check=True,
+        env=_git_env(),
+    )
+    assert run_cli(args) == 0
+    assert capsys.readouterr().out == output
+    assert run_cli(_runtime_args(repo, approvals, digest, repo_id="6")) == 1
+    assert "digest mismatch" in capsys.readouterr().err
+    _commit(repo)
+    assert run_cli(args) == 1
+    assert "digest mismatch" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("files", "reason"),
+    [
+        (
+            {"Dockerfile": "FROM scratch", "app/Dockerfile": "FROM scratch"},
+            "one Dockerfile",
+        ),
+        ({"package.json": "{}", "app/Dockerfile": "FROM scratch"}, "build context"),
+        ({"app/Dockerfile": "FROM scratch"}, "build context"),
+        ({"Dockerfile": "FROM scratch", "compose.yaml": "services: {}"}, "compose"),
+        ({"Dockerfile": "FROM scratch", ".env": "SYNTHETIC=example"}, "conflicts"),
+    ],
+)
+def test_plan_runtime_rejects_unsupported_approved_recipes(
+    tmp_path, capsys, files, reason
+):
+    for name, content in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+    _commit(tmp_path)
+    approvals = ApprovalStore(tmp_path / "approvals")
+    digest = approvals.stage(_manifest(tmp_path))
+    approvals.approve("demo", digest)
+
+    assert run_cli(_runtime_args(tmp_path, approvals, digest)) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "unsupported runtime plan" in captured.err
+    assert reason in captured.err

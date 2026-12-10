@@ -16,6 +16,7 @@ from .detect_repo import DetectError, detect_repository
 from .manifest import ManifestError, compile_manifest, manifest_digest
 from .manifest_approval import ApprovalError, ApprovalStore
 from .recovery import RecoveryError, recover_issue_run
+from .runtime_plan import RuntimePlanError, compile_runtime_plan
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -88,6 +89,14 @@ def _build_parser() -> argparse.ArgumentParser:
     approve_manifest.add_argument("--store", type=Path, required=True)
     approve_manifest.add_argument("--app-id", required=True)
     approve_manifest.add_argument("--digest", required=True)
+    plan_runtime = sub.add_parser(
+        "plan-runtime", help="Compile an approved offline runtime plan."
+    )
+    plan_runtime.add_argument("path")
+    plan_runtime.add_argument("--store", type=Path, required=True)
+    plan_runtime.add_argument("--app-id", required=True)
+    plan_runtime.add_argument("--repo-id", type=int, required=True)
+    plan_runtime.add_argument("--digest", required=True)
     return parser
 
 
@@ -103,6 +112,8 @@ def run_cli(
         return _run_detect(args)
     if args.command == "approve-manifest":
         return _run_approve_manifest(args)
+    if args.command == "plan-runtime":
+        return _run_plan_runtime(args)
 
     request = ApprovalRequest(
         issue_id=args.issue_id,
@@ -211,6 +222,30 @@ def _run_approve_manifest(args: argparse.Namespace) -> int:
         return 1
     print(json.dumps({"app_id": args.app_id, "digest": args.digest}))
     return 0
+
+
+def _run_plan_runtime(args: argparse.Namespace) -> int:
+    try:
+        plan = compile_runtime_plan(
+            args.path,
+            app_id=args.app_id,
+            repo_id=args.repo_id,
+            digest=args.digest,
+            approvals=ApprovalStore(args.store),
+        )
+    except RuntimePlanError as error:
+        print(f"Runtime plan failed: {error}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError):
+        print(
+            "Runtime plan failed: check the checkout, scope, and approval store.",
+            file=sys.stderr,
+        )
+        return 1
+    print(json.dumps(plan))
+    return 0
+
+
 def main() -> None:
     raise SystemExit(run_cli())
 
