@@ -77,8 +77,8 @@ def detect_repository(root: str | Path) -> Detection:
     if not (repo / ".git").exists():
         raise DetectError("detection requires a git checkout")
     try:
-        tracked = _tracked(repo)
         head = _head(repo)
+        tracked = _tracked(repo, head)
     except subprocess.CalledProcessError as error:
         raise DetectError("git inspection failed") from error
     detection = Detection(
@@ -129,9 +129,9 @@ def detect_repository(root: str | Path) -> Detection:
     return detection
 
 
-def _tracked(root: Path) -> list[TrackedFile]:
+def _tracked(root: Path, source_sha: str) -> list[TrackedFile]:
     result = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "-s", "-z"],
+        ["git", "-C", str(root), "ls-tree", "-r", "-z", source_sha],
         check=True,
         capture_output=True,
     )
@@ -141,11 +141,11 @@ def _tracked(root: Path) -> list[TrackedFile]:
             continue
         meta, separator, path_bytes = record.partition(b"\t")
         parts = meta.split()
-        if separator != b"\t" or len(parts) < 3 or parts[2] != b"0":
+        if separator != b"\t" or len(parts) != 3 or parts[1] != b"blob":
             continue
         if parts[0].decode() not in {"100644", "100755"}:
             continue
-        files.append(TrackedFile(path_bytes.decode(), parts[1].decode().lower()))
+        files.append(TrackedFile(path_bytes.decode(), parts[2].decode().lower()))
     return files
 
 

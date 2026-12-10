@@ -1,8 +1,10 @@
+import fcntl
 import json
 import os
 import subprocess
 from pathlib import Path
 
+import agentteam_common.manifest_approval as approval_module
 import pytest
 from agentteam_common.cli import run_cli
 from agentteam_common.detect_repo import detect_repository
@@ -176,6 +178,8 @@ def test_approval_is_bound_to_one_digest_and_survives_restart(tmp_path: Path):
 
     ApprovalStore(store_dir).approve("demo", digest_a)
     assert ApprovalStore(store_dir).allows("demo", digest_a)
+    assert store.stage(first) == digest_a
+    assert store.allows("demo", digest_a)
     assert not ApprovalStore(store_dir).allows("demo", "b" * 64)
 
     (repo / "README.md").write_text("changed\n")
@@ -186,6 +190,61 @@ def test_approval_is_bound_to_one_digest_and_survives_restart(tmp_path: Path):
     ApprovalStore(store_dir).stage(second)
     assert not ApprovalStore(store_dir).allows("demo", digest_a)
     assert ApprovalStore(store_dir).pending_digest("demo") == digest_b
+    assert store.stage(first) == digest_a
+    assert not store.allows("demo", digest_a)
+
+
+def test_staging_and_approval_hold_the_same_exclusive_app_lock(tmp_path, monkeypatch):
+    (tmp_path / "package.json").write_text('{"name": "demo"}')
+    _commit(tmp_path)
+    store = ApprovalStore(tmp_path / "approvals")
+    publish = approval_module.publish_bytes_atomically
+
+    def publish_while_locked(path: Path, data: bytes) -> None:
+        other_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(other_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(other_fd)
+        publish(path, data)
+
+    monkeypatch.setattr(
+        approval_module, "publish_bytes_atomically", publish_while_locked
+    )
+    digest = store.stage(_manifest(tmp_path))
+    store.approve("demo", digest)
+    assert store.allows("demo", digest)
+
+
+def test_interrupted_restage_cannot_revive_stale_approval(tmp_path, monkeypatch):
+    (tmp_path / "package.json").write_text('{"name": "demo"}')
+    _commit(tmp_path)
+    first = _manifest(tmp_path)
+    root = tmp_path / "approvals"
+    store = ApprovalStore(root)
+    digest_a = store.stage(first)
+
+    (tmp_path / "README.md").write_text("changed\n")
+    _commit(tmp_path)
+    store.stage(_manifest(tmp_path))
+    # An older writer could leave an approval for A alongside pending B.
+    (root / "demo" / "approved.json").write_text(json.dumps({"digest": digest_a}))
+    assert not store.allows("demo", digest_a)
+    publish = approval_module.publish_bytes_atomically
+
+    def interrupt_after_publish(path: Path, data: bytes) -> None:
+        publish(path, data)
+        raise OSError("interrupted staging")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            approval_module, "publish_bytes_atomically", interrupt_after_publish
+        )
+        with pytest.raises(OSError, match="interrupted staging"):
+            store.stage(first)
+    assert store.pending_digest("demo") == digest_a
+    assert not store.allows("demo", digest_a)
 
 
 def test_detect_cli_stages_the_pending_revision(tmp_path: Path, capsys):
@@ -348,3 +407,42 @@ def test_manifest_exposes_its_validated_scope(tmp_path: Path):
     assert manifest.scope.app_id == "demo"
     assert manifest.scope.repo_id == 5
     assert "scope" not in manifest.model_dump(mode="json")
+
+
+def test_staged_index_edit_does_not_change_detection(tmp_path: Path):
+    (tmp_path / "package.json").write_text(json.dumps({"name": "demo"}))
+    (tmp_path / "Dockerfile").write_text("FROM node:20\nEXPOSE 8080\n")
+    (tmp_path / ".env.example").write_text("PUBLIC_EXAMPLE=example\n")
+    _commit(tmp_path)
+    before = _manifest(tmp_path)
+
+    # Staged edits only: a modification, an addition, and a deletion in the
+    # index. None of these are in HEAD, so detection bound to the captured
+    # source_sha must ignore all of them.
+    (tmp_path / "Dockerfile").write_text("FROM node:20\nEXPOSE 9999\n")
+    (tmp_path / ".env.example").write_text(
+        "PUBLIC_EXAMPLE=example\nSTAGED_KEY=example\n"
+    )
+    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'example'\n")
+    env = _git_env()
+    subprocess.run(
+        ["git", "add", "Dockerfile", ".env.example", "pyproject.toml"],
+        cwd=tmp_path,
+        check=True,
+        env=env,
+    )
+    subprocess.run(
+        ["git", "rm", "-q", "--cached", "package.json"],
+        cwd=tmp_path,
+        check=True,
+        env=env,
+    )
+
+    after = _manifest(tmp_path)
+    assert after.model_dump(mode="json") == before.model_dump(mode="json")
+    assert after.source_sha == before.source_sha
+    assert after.ports == [8080]
+    assert after.env_keys == ["PUBLIC_EXAMPLE"]
+    assert after.recipe == "docker"
+    assert after.conflicts == []
+    validate_manifest(after)
