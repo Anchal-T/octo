@@ -1,0 +1,25 @@
+{
+  "id": "octo-onboarding",
+  "title": "Octo app onboarding and approval",
+  "extractor": {
+    "sources": [
+      ".github/projections/octo-onboarding/extract.py"
+    ],
+    "access": "files",
+    "command": [
+      "python3",
+      ".github/projections/octo-onboarding/extract.py"
+    ]
+  },
+  "renderer": "graph-horizontal",
+  "execution": {
+    "determinism": "pure",
+    "scope": [
+      "packages/common/agentteam_common/cli.py",
+      "packages/common/agentteam_common/detect_repo.py",
+      "packages/common/agentteam_common/manifest.py",
+      "packages/common/agentteam_common/manifest_approval.py",
+      "packages/common/agentteam_common/runtime_plan.py"
+    ]
+  }
+}

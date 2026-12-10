@@ -1,0 +1,34 @@
+{
+  "format": "projections.bookmarks",
+  "version": 0,
+  "bookmarks": [
+    {
+      "id": "python-dependencies-76d4a0e4",
+      "title": "feat(github): add GitHub App installation token authentication",
+      "projectionId": "python-dependencies",
+      "before": "f3b81f1dd1a3ccb704fe0b31efe99e3830f077d0",
+      "after": "76d4a0e44bafbfadba2f52b09e948a1596184943"
+    },
+    {
+      "id": "python-dependencies-pr-2",
+      "title": "#2 Phase 3c: offline triage-accuracy eval and invalid-escape parse fix",
+      "projectionId": "python-dependencies",
+      "before": "2d575de4d9c3c1155649e5c6390b5d60c720fa50",
+      "after": "30d7c00d7b57f66c9d3043b7c09f9a6a0fcd6993"
+    },
+    {
+      "id": "python-dependencies-0428f1ae",
+      "title": "feat(workflow,cli): add IssueRunV2 pipeline and approval CLI fallback",
+      "projectionId": "python-dependencies",
+      "before": "41b03a383119eedc3f0a4ac238338a3bb0381f68",
+      "after": "0428f1aeff8e60a21d6127d657625f1ecb8c77b8"
+    },
+    {
+      "id": "octo-compose-pr-6",
+      "title": "#6 Add isolated app namespace storage to Memory",
+      "projectionId": "octo-compose",
+      "before": "4c329e7d7358dd762b99185d584bcb7f86071fba",
+      "after": "cdf56002cd88595ccbe1dea028188fa02b27348d"
+    }
+  ]
+}
