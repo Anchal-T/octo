@@ -1585,6 +1585,35 @@ def test_strict_admission_accounts_for_a_reported_overrun(tmp_path):
     assert sends == 1
 
 
+def test_legacy_cached_outcome_infers_selected_provider_without_resend(tmp_path):
+    calls = []
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(400, json={"error": {"message": "placeholder refusal"}})
+
+    client, _ = make_client(tmp_path, provider)
+    first = client.call(model_request())
+    with client.store.connection() as connection:
+        stored = connection.execute(
+            "SELECT failure_json FROM call_attempt WHERE request_id = ?",
+            (first.request_id,),
+        ).fetchone()["failure_json"]
+        old_outcome = json.loads(stored)
+        old_outcome.pop("provider", None)
+        connection.execute(
+            "UPDATE call_attempt SET failure_json = ? WHERE request_id = ?",
+            (json.dumps(old_outcome), first.request_id),
+        )
+
+    restarted, _ = make_client(tmp_path, provider)
+    replay = restarted.call(model_request())
+
+    assert replay.provider == "groq"
+    assert replay.request_id == first.request_id
+    assert len(calls) == 1
+
+
 def test_external_quota_exhaustion_does_not_fail_over(monkeypatch, tmp_path):
     config = tmp_path / "model-pools.toml"
     config.write_text(

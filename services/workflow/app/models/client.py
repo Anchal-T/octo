@@ -171,7 +171,7 @@ class ModelClient:
                     request, request_id, pin, error, overall_started
                 )
             if completion is not None:
-                return self._cached(completion, 0, role=request.role)
+                return self._cached(completion, 0, role=request.role, provider=pin.pool)
             return self._in_flight(
                 request,
                 request_id,
@@ -206,6 +206,7 @@ class ModelClient:
                     reservation.completion,
                     reservation.retry_ordinal,
                     role=request.role,
+                    provider=pin.pool,
                 )
             if reservation.status in ("in_flight", "pool_busy"):
                 return self._in_flight(request, request_id, pin, reservation, started)
@@ -772,9 +773,12 @@ class ModelClient:
         retry_ordinal: int,
         *,
         role: str = "triager",
+        provider: str | None = None,
     ) -> ModelOutcome:
         if completion is None:
             raise RuntimeError("cached reservation is missing its completion")
+        if completion.provider is None and provider is not None:
+            completion = completion.model_copy(update={"provider": provider})
         self._record_without_attempt(
             completion,
             role=role,
