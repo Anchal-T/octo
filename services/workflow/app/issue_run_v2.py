@@ -724,7 +724,7 @@ async def run_issue_v2(
         return _retryable_result_v2(
             request,
             repro.retry_outcome,
-            provider=repro.provider or "groq",
+            provider=repro.retry_outcome.provider,
             base_commit=base_commit,
             area=area,
         )
@@ -918,7 +918,7 @@ async def run_issue_v2(
             return _retryable_result_v2(
                 request,
                 fix.retry_outcome,
-                provider=fix.provider or "groq",
+                provider=fix.retry_outcome.provider,
                 base_commit=base_commit,
                 area=area,
             )
@@ -1075,7 +1075,7 @@ async def run_issue_v2(
             return _retryable_result_v2(
                 request,
                 test_res.retry_outcome,
-                provider=test_res.provider or "groq",
+                provider=test_res.retry_outcome.provider,
                 base_commit=base_commit,
                 area=area,
             )

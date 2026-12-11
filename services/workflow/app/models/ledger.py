@@ -83,7 +83,9 @@ class Ledger:
                 ordinal = int(previous["retry_ordinal"])
                 if previous["send_phase"] == "unknown":
                     return Reservation(status="outcome_unknown", retry_ordinal=ordinal)
-                return Reservation(status="in_flight", retry_ordinal=ordinal, retry_in=pool_wait)
+                return Reservation(
+                    status="in_flight", retry_ordinal=ordinal, retry_in=pool_wait
+                )
 
             ordinal_row = connection.execute(
                 "SELECT COALESCE(MAX(retry_ordinal), 0) + 1 AS next_ordinal "
@@ -133,7 +135,7 @@ class Ledger:
                 ),
             )
             for scope, used, addition, limit, reset_local in limits:
-                if used + addition > limit:
+                if limit is not None and used + addition > limit:
                     return Reservation(
                         status="quota_exhausted",
                         retry_ordinal=retry_ordinal,

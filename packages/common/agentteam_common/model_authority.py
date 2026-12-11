@@ -1,4 +1,5 @@
 import os
+import re
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, replace
@@ -121,6 +122,8 @@ def _external_pools(path: str | None) -> dict[str, Pool]:
         raise ValueError("MODEL_POOLS_FILE must contain a [pools.<name>] table")
     pools: dict[str, Pool] = {}
     for name, config in configured.items():
+        if name == "groq" or not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+            raise ValueError(f"invalid or reserved model pool name: {name!r}")
         if not isinstance(config, dict):
             raise ValueError(f"pool {name!r} must be a TOML table")
         try:
@@ -168,11 +171,8 @@ class ModelAuthority:
                 for field_name in _GROQ_FIELDS
             },
         )
-        self.pools = {"groq": groq_pool, **_external_pools(settings.model_pools_file)}
-        if len(self.pools) != 1 + len(_external_pools(settings.model_pools_file)):
-            raise ValueError(
-                "external pool names must not replace the built-in groq pool"
-            )
+        external_pools = _external_pools(settings.model_pools_file)
+        self.pools = {"groq": groq_pool, **external_pools}
         self.pool = groq_pool
         self._keys = {"groq": settings.groq_api_key}
         self._pins = {

@@ -65,11 +65,15 @@ class ModelClient:
         self.monotonic = monotonic
         self.sleep = sleep
 
-    def call(self, request: ModelCallRequest, *, retry_refused: bool = False) -> ModelOutcome:
+    def call(
+        self, request: ModelCallRequest, *, retry_refused: bool = False
+    ) -> ModelOutcome:
+        pin = self.authority.pin_for(request.role, model=request.model)
+        pool = self.authority.pool_for(pin)
         with ExitStack() as stack:
             slot: bool | OSError
             try:
-                slot = stack.enter_context(self.store.try_provider_slot())
+                slot = stack.enter_context(self.store.try_provider_slot(pool.pool))
             except OSError as error:
                 slot = error
             return self._call(request, slot, retry_refused=retry_refused)
@@ -78,19 +82,21 @@ class ModelClient:
         self, request: ModelCallRequest, slot: bool | OSError, *, retry_refused: bool
     ) -> ModelOutcome:
         pin = self.authority.pin_for(request.role, model=request.model)
-        pool = self.authority.pool
+        pool = self.authority.pool_for(pin)
         strict = self.settings.models_budget_mode == "strict"
         sampling_json, sampling, payload_sha256, prompt_tokens = _payload_identity(
             request, pin, strict=strict
         )
-        request_id = stable_id(
-            "mc",
-            f"{request.run_id}|{request.step}|{request.role}|{pin.model}|{payload_sha256}",
-        )
+        request_identity = f"{request.run_id}|{request.step}|{request.role}|{pin.model}|{payload_sha256}"
+        if pin.pool != "groq":
+            request_identity = f"{request_identity}|pool={pin.pool}"
+        request_id = stable_id("mc", request_identity)
         overall_started = self._now()
         call_started_mono = self.monotonic()
         output_reserve = (
-            sampling["max_tokens"] if strict else min(pin.max_tokens, OUTPUT_RESERVE_TOKENS)
+            sampling["max_tokens"]
+            if strict
+            else min(pin.max_tokens, OUTPUT_RESERVE_TOKENS)
         )
         tokens_est = prompt_tokens + output_reserve
 
@@ -129,7 +135,9 @@ class ModelClient:
                 "strict token admission requires text-only system, user and assistant messages",
                 overall_started,
             )
-        if prompt_tokens > pin.prompt_token_cap or tokens_est > pool.tpm:
+        if prompt_tokens > pin.prompt_token_cap or (
+            pool.tpm is not None and tokens_est > pool.tpm
+        ):
             return self._uncalled_outcome(
                 request,
                 request_id,
@@ -441,7 +449,7 @@ class ModelClient:
                         ):
                             tool_error = " ".join(
                                 _provider_error_body(
-                                    message, self.settings.groq_api_key
+                                    message, *self.authority.configured_keys()
                                 ).split()
                             )[:512]
                     except (ValueError, AttributeError):
@@ -459,7 +467,9 @@ class ModelClient:
                     if tool_error
                     else _provider_error_code(status),
                     provider_error_body=(
-                        _provider_error_body(response.text, self.settings.groq_api_key)
+                        _provider_error_body(
+                            response.text, *self.authority.configured_keys()
+                        )
                         if tool_error
                         else None
                     ),
@@ -467,7 +477,7 @@ class ModelClient:
                         tool_error
                         if tool_error
                         else f"provider rejected the model call; response body: "
-                        f"{_provider_error_body(response.text, self.settings.groq_api_key)}"
+                        f"{_provider_error_body(response.text, *self.authority.configured_keys())}"
                         if status == 400 and response.text
                         else "provider rejected the model call"
                     ),
@@ -577,7 +587,9 @@ class ModelClient:
                 tokens_out=tokens_out,
                 http_status=status,
             )
-            token_charge = _reported_token_charge(body, tokens_in, tokens_out) if strict else None
+            token_charge = (
+                _reported_token_charge(body, tokens_in, tokens_out) if strict else None
+            )
             decision = (
                 "usage_over_reservation"
                 if token_charge is not None and token_charge > tokens_est
@@ -638,10 +650,11 @@ class ModelClient:
             body["tools"] = request.tools
         if request.tool_choice is not None:
             body["tool_choice"] = request.tool_choice
+        body.update(pool.extra_fields)
         return self.http.post(
             f"{pool.base_url}/chat/completions",
             json=body,
-            headers={"Authorization": f"Bearer {self.settings.groq_api_key}"},
+            headers={"Authorization": f"Bearer {self.authority.key_for(pool)}"},
             timeout=remaining,
             follow_redirects=False,
         )
@@ -961,6 +974,7 @@ class ModelClient:
             request_id=request_id,
             decided_at=decided_at or self._now(),
             model_pinned=pin.model,
+            provider=pin.pool,
             run_id=request.run_id,
             step=request.step,
             started_at=started,
@@ -1125,7 +1139,9 @@ def _completion_fields(
     return model, content, tool_calls, prompt_tokens, completion_tokens
 
 
-def _reported_token_charge(body: dict[str, Any], tokens_in: int, tokens_out: int) -> int | None:
+def _reported_token_charge(
+    body: dict[str, Any], tokens_in: int, tokens_out: int
+) -> int | None:
     usage = body.get("usage")
     if (
         isinstance(usage, dict)
@@ -1143,8 +1159,10 @@ def _provider_error_code(status: int) -> str:
     return f"provider_http_{status}"
 
 
-def _provider_error_body(body: str, groq_api_key: str) -> str:
-    redacted = body.replace(groq_api_key, "[REDACTED]") if groq_api_key else body
+def _provider_error_body(body: str, *keys: str) -> str:
+    redacted = body
+    for key in keys:
+        redacted = redacted.replace(key, "[REDACTED]")
     redacted = _PROVIDER_SECRET_FIELD_RE.sub(r'\1"[REDACTED]"', redacted)
     redacted = _PROVIDER_BEARER_RE.sub(r"\1[REDACTED]", redacted)
     encoded = redacted.encode("utf-8")

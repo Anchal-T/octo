@@ -222,6 +222,74 @@ def test_toml_pool_registry_selects_allowlisted_free_model(monkeypatch, tmp_path
     assert "openrouter-test-key" not in repr(settings)
 
 
+def test_model_client_routes_pool_key_body_and_ledger_without_failover(
+    monkeypatch, tmp_path
+):
+    config = tmp_path / "model-pools.toml"
+    config.write_text(
+        "[pools.openrouter]\n"
+        'base_url = "https://openrouter.ai/api/v1"\n'
+        'key_env = "OPENROUTER_API_KEY"\n'
+        'allowed_models = ["meta/muse-ember-1.1:free"]\n'
+        'adapter = "openrouter"\n'
+        "extra_fields = { provider = { allow_fallbacks = false } }\n"
+    )
+    monkeypatch.setenv("MODEL_POOLS_FILE", str(config))
+    monkeypatch.setenv(
+        "MODELS_FREE_HOSTS", "https://api.groq.com,https://openrouter.ai"
+    )
+    monkeypatch.setenv("TRIAGER_POOL", "openrouter")
+    monkeypatch.setenv("TRIAGER_MODEL", "meta/muse-ember-1.1:free")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-test-key")
+    sent = []
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "model": "meta/muse-ember-1.1:free",
+                "choices": [{"message": {"content": "Fixture completion"}}],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 3},
+            },
+        )
+
+    client, _ = make_client(tmp_path, provider)
+    outcome = client.call(model_request())
+
+    assert outcome.outcome == "completed"
+    assert outcome.provider == "openrouter"
+    assert sent[0].url == "https://openrouter.ai/api/v1/chat/completions"
+    assert sent[0].headers["authorization"] == "Bearer openrouter-test-key"
+    assert json.loads(sent[0].content)["provider"] == {"allow_fallbacks": False}
+    assert outcome.request_id != (
+        "mc-0db94ff5788843642b640d5cbbffa0c2532ff8e04b9f3d9af2053385d4b09b62"
+    )
+    with client.store.connection() as connection:
+        row = connection.execute(
+            "SELECT pool, state FROM call_attempt WHERE request_id = ?",
+            (outcome.request_id,),
+        ).fetchone()
+        receipt = connection.execute(
+            "SELECT action FROM side_effect_receipt WHERE idempotency_key = ?",
+            (f"{outcome.request_id}:1",),
+        ).fetchone()
+    assert tuple(row) == ("openrouter", "completed")
+    assert receipt["action"] == "openrouter.chat_completion"
+
+
+def test_named_pool_locks_do_not_block_each_other(tmp_path):
+    settings = replace(
+        Settings.from_env(), models_sqlite_path=str(tmp_path / "models.sqlite")
+    )
+    store = Store(settings)
+
+    with store.try_provider_slot("groq") as groq_slot:
+        with store.try_provider_slot("openrouter") as other_slot:
+            assert groq_slot
+            assert other_slot
+
+
 def test_openrouter_pool_rejects_non_free_model(monkeypatch, tmp_path):
     config = tmp_path / "model-pools.toml"
     config.write_text(

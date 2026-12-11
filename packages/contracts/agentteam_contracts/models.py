@@ -230,6 +230,7 @@ class ModelOutcome(Contract):
     request_id: str
     decided_at: datetime
     model_pinned: str
+    provider: str | None = None
     run_id: str
     step: str
     model_reported: str | None = None
