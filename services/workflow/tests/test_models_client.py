@@ -71,6 +71,50 @@ def make_client(
     )
 
 
+def test_groq_wire_ledger_identity_and_error_contract_are_stable(tmp_path, monkeypatch):
+    groq_key = "groq-test-key"
+    monkeypatch.setenv("GROQ_API_KEY", groq_key)
+    requests = []
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            400,
+            json={"error": {"message": "invalid tool-call history"}},
+        )
+
+    client, _ = make_client(tmp_path, provider)
+    outcome = client.call(model_request())
+
+    assert requests[0].url == "https://api.groq.com/openai/v1/chat/completions"
+    assert requests[0].headers["authorization"] == f"Bearer {groq_key}"
+    assert requests[0].content == (
+        b'{"model":"openai/gpt-oss-20b","messages":[{"role":"user",'
+        b'"content":"Example issue"}],"temperature":0.2,"top_p":1.0,'
+        b'"max_tokens":1024}'
+    )
+    assert outcome.request_id == (
+        "mc-0db94ff5788843642b640d5cbbffa0c2532ff8e04b9f3d9af2053385d4b09b62"
+    )
+    assert outcome.error_code == "provider_http_400"
+    assert outcome.reason == (
+        "provider rejected the model call; response body: "
+        '{"error":{"message":"invalid tool-call history"}}'
+    )
+    with client.store.connection() as connection:
+        attempt = connection.execute(
+            "SELECT pool, model_pinned, state FROM call_attempt WHERE request_id = ?",
+            (outcome.request_id,),
+        ).fetchone()
+        receipt = connection.execute(
+            "SELECT action FROM side_effect_receipt WHERE idempotency_key = ?",
+            (f"{outcome.request_id}:1",),
+        ).fetchone()
+
+    assert tuple(attempt) == ("groq", MODEL, "refused")
+    assert receipt["action"] == "groq.chat_completion"
+
+
 def test_retry_fits_only_when_wait_and_generation_fit_remaining_timeout():
     assert retry_fits(remaining_s=60, retry_after_s=30, expected_generation_s=15)
     assert not retry_fits(remaining_s=40, retry_after_s=30, expected_generation_s=15)
@@ -839,9 +883,7 @@ def test_token_window_quota_returns_minute_scope_before_provider_call(tmp_path):
     # Each call reserves prompt estimate + OUTPUT_RESERVE_TOKENS (270 here),
     # so four calls fit the 1,200 TPM window and the fifth is stopped locally.
     for index in range(4):
-        assert (
-            client.call(model_request(run_id=f"run-{index}")).outcome == "completed"
-        )
+        assert client.call(model_request(run_id=f"run-{index}")).outcome == "completed"
 
     result = client.call(model_request(run_id="run-over"))
 
@@ -1035,12 +1077,16 @@ def test_lost_provider_response_keeps_reservation_and_blocks_resend(tmp_path):
     assert unrelated.scope == "day_requests"
     assert sends == 1
     with restarted.store.connection() as connection:
-        receipt = connection.execute("SELECT outcome FROM side_effect_receipt").fetchone()
+        receipt = connection.execute(
+            "SELECT outcome FROM side_effect_receipt"
+        ).fetchone()
     assert receipt["outcome"] == "outcome_unknown"
 
 
 @pytest.mark.parametrize("sent", [False, True], ids=["before-send", "after-send"])
-def test_interrupted_attempt_recovers_only_if_send_never_started(tmp_path, monkeypatch, sent):
+def test_interrupted_attempt_recovers_only_if_send_never_started(
+    tmp_path, monkeypatch, sent
+):
     class WorkerStopped(BaseException):
         pass
 
@@ -1062,6 +1108,7 @@ def test_interrupted_attempt_recovers_only_if_send_never_started(tmp_path, monke
 
     client, _ = make_client(tmp_path, provider, now=lambda: clock, groq_rpd=1)
     if not sent:
+
         def stop_before_send(**kwargs):
             raise WorkerStopped
 
@@ -1108,12 +1155,16 @@ def test_legacy_interrupted_reservation_is_migrated_conservatively(tmp_path):
         connection.execute("DROP VIEW side_effect_receipt")
         connection.execute("ALTER TABLE call_attempt DROP COLUMN send_phase")
 
-    restarted, _ = make_client(tmp_path, provider, now=lambda: FIXED_NOW + timedelta(minutes=5))
+    restarted, _ = make_client(
+        tmp_path, provider, now=lambda: FIXED_NOW + timedelta(minutes=5)
+    )
     result = restarted.call(request)
     assert result.error_code == "provider_outcome_unknown"
     assert sends == 1
     with restarted.store.connection() as connection:
-        receipt = connection.execute("SELECT outcome FROM side_effect_receipt").fetchone()
+        receipt = connection.execute(
+            "SELECT outcome FROM side_effect_receipt"
+        ).fetchone()
     assert receipt["outcome"] == "outcome_unknown"
 
 
@@ -1223,11 +1274,14 @@ def test_pool_recovers_an_interrupted_send_and_retains_its_quota_charge(tmp_path
     assert sends == 2
 
 
-@pytest.mark.parametrize("usage", [
-    {"prompt_tokens": 30, "completion_tokens": 20},
-    {"prompt_tokens": 30},
-    None,
-])
+@pytest.mark.parametrize(
+    "usage",
+    [
+        {"prompt_tokens": 30, "completion_tokens": 20},
+        {"prompt_tokens": 30},
+        None,
+    ],
+)
 def test_strict_admission_settles_only_complete_provider_usage(tmp_path, usage):
     sends = []
 
@@ -1280,7 +1334,9 @@ def test_strict_mode_does_not_mix_accounting_in_an_active_quota_window(tmp_path)
     legacy, _ = make_client(tmp_path, provider, models_budget_mode="p1_estimate")
     assert legacy.call(model_request()).outcome == "completed"
     clock = FIXED_NOW
-    strict, _ = make_client(tmp_path, provider, models_budget_mode="strict", now=lambda: clock)
+    strict, _ = make_client(
+        tmp_path, provider, models_budget_mode="strict", now=lambda: clock
+    )
     request = model_request(run_id="strict-run")
 
     deferred = strict.call(request)
@@ -1296,7 +1352,11 @@ def test_strict_mode_rejects_tool_prompts_without_a_supported_template_bound(tmp
 
     client, _ = make_client(tmp_path, no_provider_call, models_budget_mode="strict")
     request = model_request().model_copy(
-        update={"messages": [{"role": "user", "content": [{"type": "text", "text": "example"}]}]}
+        update={
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "example"}]}
+            ]
+        }
     )
     result = client.call(request)
     assert result.outcome == "failed"
@@ -1315,16 +1375,24 @@ def test_strict_admission_accounts_for_a_reported_overrun(tmp_path):
             json={
                 "model": MODEL,
                 "choices": [{"message": {"content": "completed"}}],
-                "usage": {"prompt_tokens": 2500, "completion_tokens": 40, "total_tokens": 2540},
+                "usage": {
+                    "prompt_tokens": 2500,
+                    "completion_tokens": 40,
+                    "total_tokens": 2540,
+                },
             },
         )
 
-    worker, _ = make_client(tmp_path, provider, models_budget_mode="strict", groq_tpd=2600)
+    worker, _ = make_client(
+        tmp_path, provider, models_budget_mode="strict", groq_tpd=2600
+    )
     request = model_request().model_copy(update={"sampling": Sampling(max_tokens=75)})
     result = worker.call(request)
     assert result.outcome == "completed"
     with worker.store.connection() as connection:
-        attempt = connection.execute("SELECT tokens_est, tokens_accounted FROM call_attempt").fetchone()
+        attempt = connection.execute(
+            "SELECT tokens_est, tokens_accounted FROM call_attempt"
+        ).fetchone()
         decision = connection.execute("SELECT decision FROM call_log").fetchone()[0]
     assert attempt["tokens_accounted"] == 2540 > attempt["tokens_est"]
     assert attempt["tokens_est"] < 1300
