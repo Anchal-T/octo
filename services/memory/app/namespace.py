@@ -3,13 +3,24 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import os
 import re
 from hashlib import sha256
 from pathlib import Path
 
 from agentteam_common import stable_id
-from agentteam_common.atomic_write import publish_bytes_atomically
-from agentteam_contracts import AppScope, ScopedRecord
+from agentteam_common.atomic_write import (
+    canonical_json_bytes,
+    directory_lock,
+    publish_bytes_atomically,
+)
+from agentteam_contracts import (
+    AppScope,
+    ObservationBatch,
+    ScopedRecord,
+    StoredObservationBatch,
+)
+from pydantic import ValidationError
 
 
 class NamespaceError(ValueError):
@@ -24,6 +35,13 @@ class NamespaceConflict(NamespaceError):
     pass
 
 
+class NamespaceUnreadable(NamespaceError):
+    pass
+
+
+UNREADABLE_MESSAGE = "stored observation is unreadable"
+
+
 def admit_new_app(scope: AppScope | None, action: str) -> AppScope:
     if scope is None:
         raise NamespaceError(f"missing app namespace before {action}")
@@ -36,6 +54,20 @@ def index_cache_file(cache_root: Path, sha: str, scope: AppScope | None) -> Path
     if scope is None:
         return cache_root / sha / "index.json"
     return cache_root / "apps" / str(scope.repo_id) / scope.app_id / sha / "index.json"
+
+
+def _read_observation(path: Path) -> bytes:
+    try:
+        return path.read_bytes()
+    except OSError as error:
+        raise NamespaceUnreadable(UNREADABLE_MESSAGE) from error
+
+
+def _parse_observation(data: bytes) -> StoredObservationBatch:
+    try:
+        return StoredObservationBatch.model_validate_json(data)
+    except ValidationError as error:
+        raise NamespaceUnreadable(UNREADABLE_MESSAGE) from error
 
 
 class NamespaceStore:
@@ -92,6 +124,56 @@ class NamespaceStore:
             raise NamespaceMiss("artifact not found")
         return path.read_bytes()
 
+    def write_observation(self, batch: ObservationBatch) -> str:
+        # Identity excludes source/environment/timestamp/items, so a changed
+        # safe payload for this collection is a conflict, never an overwrite.
+        # The workflow layer collapses raw log text to line counts first, so
+        # collected_at/items here are already the safe stored payload: a raw
+        # text change with equal counts yields an identical batch and replays.
+        scope = admit_new_app(batch.scope, "observations")
+        observation_id = stable_id(
+            "obs",
+            f"{scope.repo_id}|{scope.app_id}|{batch.run_id}|"
+            f"{batch.producer}|{batch.collection_id}",
+        )
+        payload: dict[str, object] = {
+            "id": observation_id,
+            **batch.model_dump(mode="json"),
+        }
+        expected = canonical_json_bytes(payload)
+        folder = self._app_dir(scope) / "observations"
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path = folder / f"{observation_id}.json"
+        with directory_lock(folder) as directory_fd:
+            if path.is_file():
+                # Identical bytes came from a validated batch; skip revalidation.
+                current = _read_observation(path)
+                if (
+                    current != expected
+                    and _parse_observation(current).model_dump(mode="json") != payload
+                ):
+                    raise NamespaceConflict(
+                        "observation collection already exists with a different payload"
+                    )
+            else:
+                publish_bytes_atomically(path, expected)
+            os.fsync(directory_fd)
+        return observation_id
+
+    def read_observation(
+        self, scope: AppScope, observation_id: str
+    ) -> StoredObservationBatch:
+        admit_new_app(scope, "observations")
+        if re.fullmatch(r"obs-[0-9a-f]{64}", observation_id) is None:
+            raise NamespaceError("invalid observation id")
+        path = self._app_dir(scope) / "observations" / f"{observation_id}.json"
+        if not path.is_file():
+            raise NamespaceMiss("observation not found")
+        stored = _parse_observation(_read_observation(path))
+        if stored.id != observation_id or stored.scope != scope:
+            raise NamespaceMiss("observation not found")
+        return stored
+
     def _reject_conflict(self, path: Path, payload: dict[str, object]) -> None:
         if not path.is_file():
             return
@@ -108,9 +190,7 @@ class NamespaceStore:
 
     @staticmethod
     def _write_json(path: Path, payload: dict[str, object]) -> None:
-        publish_bytes_atomically(
-            path, (json.dumps(payload, sort_keys=True) + "\n").encode()
-        )
+        publish_bytes_atomically(path, canonical_json_bytes(payload))
 
 
 def decode_artifact(content_base64: str) -> bytes:

@@ -5,13 +5,17 @@ import json
 import httpx
 import pytest
 from agentteam_common import Settings, stable_id
-from agentteam_contracts import AppScope
+from agentteam_contracts import AppScope, ObservationBatch
 
 from services.memory.app import main
 from services.memory.app.namespace import (
     NamespaceConflict,
     NamespaceError,
+    NamespaceMiss,
     NamespaceStore,
+    NamespaceUnreadable,
+    _parse_observation,
+    _read_observation,
     index_cache_file,
 )
 from services.memory.app.scip_indexer import ScipIndexer
@@ -228,3 +232,64 @@ async def test_namespace_routes_return_503_when_unconfigured(monkeypatch):
             },
         )
         assert artifact.status_code == 503
+
+
+def _observation_batch(scope):
+    return ObservationBatch(
+        scope=scope,
+        source_sha="a" * 40,
+        manifest_digest="b" * 64,
+        environment_digest="c" * 64,
+        run_id="run-1",
+        producer="supervisor",
+        collection_id="collection-1",
+        collected_at="2026-12-11T10:00:00+00:00",
+        observations=[{"kind": "health", "probe_id": "readiness", "healthy": True}],
+    )
+
+
+def test_read_observation_rejects_invalid_id_and_wrong_scope(tmp_path):
+    store = NamespaceStore(tmp_path / "catalog")
+    alpha = AppScope(app_id="alpha", repo_id=11)
+    beta = AppScope(app_id="beta", repo_id=22)
+    observation_id = store.write_observation(_observation_batch(alpha))
+
+    with pytest.raises(NamespaceError, match="invalid observation id"):
+        store.read_observation(alpha, "not-an-observation-id")
+    with pytest.raises(NamespaceMiss):
+        store.read_observation(beta, observation_id)
+    assert store.read_observation(alpha, observation_id).id == observation_id
+
+
+def test_read_observation_tampered_id_is_a_miss(tmp_path):
+    store = NamespaceStore(tmp_path / "catalog")
+    alpha = AppScope(app_id="alpha", repo_id=11)
+    observation_id = store.write_observation(_observation_batch(alpha))
+    stored_path = next((tmp_path / "catalog").rglob(f"{observation_id}.json"))
+    payload = json.loads(stored_path.read_text(encoding="utf-8"))
+    payload["id"] = "obs-" + "0" * 64
+    stored_path.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
+
+    with pytest.raises(NamespaceMiss):
+        store.read_observation(alpha, observation_id)
+
+
+def test_unreadable_observation_helpers_raise_unreadable(tmp_path):
+    with pytest.raises(NamespaceUnreadable):
+        _read_observation(tmp_path / "missing.json")
+    with pytest.raises(NamespaceUnreadable):
+        _parse_observation(b"not json")
+
+
+def test_write_observation_over_corrupt_record_is_unreadable(tmp_path):
+    store = NamespaceStore(tmp_path / "catalog")
+    alpha = AppScope(app_id="alpha", repo_id=11)
+    batch = _observation_batch(alpha)
+    observation_id = store.write_observation(batch)
+    stored_path = next((tmp_path / "catalog").rglob(f"{observation_id}.json"))
+    stored_path.write_bytes(b"corrupt")
+
+    with pytest.raises(NamespaceUnreadable):
+        store.write_observation(batch)
+    with pytest.raises(NamespaceUnreadable):
+        store.read_observation(alpha, observation_id)

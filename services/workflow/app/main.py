@@ -3,7 +3,12 @@ from typing import Any
 
 import httpx
 import restate
-from agentteam_common import Settings, load_agentteam_config, workflow_key
+from agentteam_common import (
+    Settings,
+    load_agentteam_config,
+    strip_root_path,
+    workflow_key,
+)
 from agentteam_contracts import (
     ApprovalDecision,
     ApprovalRequest,
@@ -12,8 +17,13 @@ from agentteam_contracts import (
     IssueRunRequestV2,
     IssueRunResult,
     IssueRunResultV2,
+    LogObservation,
+    LogSample,
     ModelCallRequest,
     ModelOutcome,
+    ObservationBatch,
+    ObservationCollectRequest,
+    ObservationReceipt,
     RunStartAccepted,
     RunStatus,
     RunStatusV2,
@@ -53,11 +63,20 @@ issue_run_v1 = restate.Workflow("IssueRunV1")
 _model_client: ModelClient | None = None
 app = FastAPI(title="Agent Team Workflow")
 
+COLLECT_PATH = "/v1/apps/observations/collect"
+MEMORY_OBSERVATIONS_PATH = "/v1/apps/observations"
+
 
 @app.exception_handler(RequestValidationError)
 async def handle_request_validation_error(
     request: Request, error: RequestValidationError
 ):
+    route_path = strip_root_path(request.url.path, request.scope.get("root_path", ""))
+    if route_path == COLLECT_PATH:
+        return JSONResponse(
+            status_code=422,
+            content={"detail": "invalid observation collection request"},
+        )
     details = [
         {"loc": item["loc"], "msg": item["msg"], "type": item["type"]}
         for item in error.errors()
@@ -550,3 +569,49 @@ async def approve_issue_v2_route(
         ) from error
     except httpx.HTTPError as error:
         raise HTTPException(status_code=503, detail="Restate is unavailable") from error
+
+
+@app.post(
+    COLLECT_PATH,
+    response_model=ObservationReceipt,
+    status_code=201,
+)
+async def collect_observations(
+    request: ObservationCollectRequest,
+) -> ObservationReceipt:
+    # Drop raw log text before any HTTP call: keep only its line count
+    # (``str.splitlines`` universal-newline semantics). Request already
+    # validated; Memory revalidates the batch on receipt.
+    safe_observations = [
+        LogObservation(line_count=len(item.text.splitlines()))
+        if isinstance(item, LogSample)
+        else item
+        for item in request.observations
+    ]
+    batch = ObservationBatch(
+        **request.model_dump(exclude={"observations"}),
+        observations=safe_observations,
+    )
+    try:
+        raw_receipt = await post_memory(
+            MEMORY_OBSERVATIONS_PATH, batch.model_dump(mode="json")
+        )
+        return ObservationReceipt.model_validate(raw_receipt)
+    except httpx.HTTPStatusError as error:
+        if error.response.status_code == 409:
+            raise HTTPException(
+                status_code=409, detail="observation collection conflict"
+            ) from error
+        if error.response.status_code == 503:
+            raise HTTPException(
+                status_code=503, detail="Memory is unavailable"
+            ) from error
+        raise HTTPException(
+            status_code=502, detail="Invalid Memory response"
+        ) from error
+    except httpx.HTTPError as error:
+        raise HTTPException(status_code=503, detail="Memory is unavailable") from error
+    except (TypeError, ValueError) as error:
+        raise HTTPException(
+            status_code=502, detail="Invalid Memory response"
+        ) from error

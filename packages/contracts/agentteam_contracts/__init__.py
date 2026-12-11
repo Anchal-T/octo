@@ -52,6 +52,14 @@ from .models import (
     SyncDecisionItem,
     TriageResult,
 )
+from .observations import (
+    LogObservation,
+    LogSample,
+    ObservationBatch,
+    ObservationCollectRequest,
+    ObservationReceipt,
+    StoredObservationBatch,
+)
 
 __all__ = [
     "AdmissionRequest",
@@ -75,10 +83,15 @@ __all__ = [
     "IssueRunRequestV2",
     "IssueRunResult",
     "IssueRunResultV2",
+    "LogObservation",
+    "LogSample",
     "ModelCallRequest",
     "ModelOutcome",
     "ModelRole",
     "ModelUsageItem",
+    "ObservationBatch",
+    "ObservationCollectRequest",
+    "ObservationReceipt",
     "OpenPrRequest",
     "PrFileChange",
     "PrHeadUpdateRequest",
@@ -101,6 +114,7 @@ __all__ = [
     "ScopedQueryResponse",
     "ScopedRecord",
     "ScopedRecordWrite",
+    "StoredObservationBatch",
     "SymbolLocation",
     "SymbolsResolve",
     "SymbolsResolveResponse",
