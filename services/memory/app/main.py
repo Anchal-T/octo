@@ -4,7 +4,7 @@ from collections.abc import Callable
 from threading import Lock
 from typing import Any, TypeVar
 
-from agentteam_common import Settings
+from agentteam_common import Settings, strip_root_path
 from agentteam_contracts import (
     AdmissionRequest,
     AppScope,
@@ -16,6 +16,8 @@ from agentteam_contracts import (
     FactQuery,
     FactQueryResponse,
     FactView,
+    ObservationBatch,
+    ObservationReceipt,
     ProposalRecord,
     ProposalWrite,
     RepoPush,
@@ -29,6 +31,7 @@ from agentteam_contracts import (
     ScopedQuery,
     ScopedQueryResponse,
     ScopedRecordWrite,
+    StoredObservationBatch,
     SymbolsResolve,
     SymbolsResolveResponse,
 )
@@ -46,6 +49,7 @@ from .namespace import (
     NamespaceError,
     NamespaceMiss,
     NamespaceStore,
+    NamespaceUnreadable,
     decode_artifact,
 )
 from .repo import Repo
@@ -56,11 +60,23 @@ store = MemoryStore()
 namespace_store: NamespaceStore | None = None
 repo_push_lock = Lock()
 
+OBSERVATIONS_PATH = "/v1/apps/observations"
+OBSERVATION_PATH = "/v1/apps/observations/{observation_id}"
+
 
 @app.exception_handler(RequestValidationError)
 async def handle_request_validation_error(
     request: Request, error: RequestValidationError
 ):
+    route_path = strip_root_path(request.url.path, request.scope.get("root_path", ""))
+    if route_path == OBSERVATIONS_PATH or route_path.startswith(
+        OBSERVATIONS_PATH + "/"
+    ):
+        # Observation validation errors can embed discriminator values and
+        # unknown field names in loc/msg. Never echo either for these routes.
+        return JSONResponse(
+            status_code=422, content={"detail": "invalid observation request"}
+        )
     details = [
         {"loc": item["loc"], "msg": item["msg"], "type": item["type"]}
         for item in error.errors()
@@ -425,6 +441,8 @@ def _namespace_error(error: NamespaceError) -> HTTPException:
         return HTTPException(status_code=404, detail=str(error))
     if isinstance(error, NamespaceConflict):
         return HTTPException(status_code=409, detail=str(error))
+    if isinstance(error, NamespaceUnreadable):
+        return HTTPException(status_code=500, detail=str(error))
     return HTTPException(status_code=422, detail=str(error))
 
 
@@ -503,5 +521,22 @@ def read_scoped_artifact(digest: str, app_id: str, repo_id: int) -> dict[str, st
             "digest": digest,
             "content_base64": base64.b64encode(content).decode(),
         }
+
+    return _run_scoped(read)
+
+
+@app.post(OBSERVATIONS_PATH, status_code=201, response_model=ObservationReceipt)
+def write_scoped_observation(request: ObservationBatch) -> ObservationReceipt:
+    return _run_scoped(
+        lambda: ObservationReceipt(id=_catalog().write_observation(request))
+    )
+
+
+@app.get(OBSERVATION_PATH, response_model=StoredObservationBatch)
+def read_scoped_observation(
+    observation_id: str, app_id: str, repo_id: int
+) -> StoredObservationBatch:
+    def read() -> StoredObservationBatch:
+        return _catalog().read_observation(_scope(app_id, repo_id), observation_id)
 
     return _run_scoped(read)

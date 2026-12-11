@@ -1,14 +1,11 @@
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import re
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 
-from .atomic_write import publish_bytes_atomically
+from .atomic_write import canonical_json_bytes, directory_lock, publish_bytes_atomically
 from .manifest import Manifest, manifest_digest, validate_manifest
 
 _APP_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")
@@ -29,7 +26,7 @@ class ApprovalStore:
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         pending = folder / "pending.json"
         approved = folder / "approved.json"
-        with self._locked(folder, exclusive=True) as directory_fd:
+        with directory_lock(folder, exclusive=True) as directory_fd:
             # Revoke before publication so an interrupted stage cannot revive
             # an old approval when its digest becomes pending again.
             if (
@@ -40,7 +37,7 @@ class ApprovalStore:
                 os.fsync(directory_fd)
             publish_bytes_atomically(
                 pending,
-                _json_bytes(
+                canonical_json_bytes(
                     {
                         "digest": digest,
                         "manifest": manifest.model_dump(mode="json"),
@@ -57,13 +54,13 @@ class ApprovalStore:
         folder = self._folder(app_id)
         if not folder.is_dir():
             raise ApprovalError("digest does not match the pending revision")
-        with self._locked(folder, exclusive=True) as directory_fd:
+        with directory_lock(folder, exclusive=True) as directory_fd:
             pending = self._read_digest(folder / "pending.json")
             if pending is None or pending != digest:
                 raise ApprovalError("digest does not match the pending revision")
             publish_bytes_atomically(
                 folder / "approved.json",
-                _json_bytes({"digest": digest}),
+                canonical_json_bytes({"digest": digest}),
             )
             os.fsync(directory_fd)
 
@@ -71,7 +68,7 @@ class ApprovalStore:
         folder = self._folder(app_id)
         if not folder.is_dir():
             return False
-        with self._locked(folder, exclusive=False):
+        with directory_lock(folder, exclusive=False):
             pending = self._read_digest(folder / "pending.json")
             return (
                 pending is not None
@@ -84,15 +81,6 @@ class ApprovalStore:
             raise ApprovalError("invalid app id")
         return self.root / app_id
 
-    @contextmanager
-    def _locked(self, folder: Path, *, exclusive: bool) -> Iterator[int]:
-        fd = os.open(folder, os.O_RDONLY)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
-            yield fd
-        finally:
-            os.close(fd)
-
     @staticmethod
     def _read_digest(path: Path) -> str | None:
         try:
@@ -103,7 +91,3 @@ class ApprovalStore:
             return None
         digest = payload.get("digest")
         return digest if isinstance(digest, str) and digest else None
-
-
-def _json_bytes(payload: dict[str, object]) -> bytes:
-    return (json.dumps(payload, sort_keys=True) + "\n").encode()

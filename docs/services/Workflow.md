@@ -37,3 +37,9 @@ Exhausting the two retries terminates the run; it does not become a quota wait.
 These repo notes follow Anchal's read-only-vault instruction for this work.
 
 Back to [[Agent Team - Overview]].
+
+## V4 observation collection (2026-12-11)
+
+`POST /v1/apps/observations/collect` is a plain HTTP route outside Restate that calls no model. It sanitizes raw log text to a line count (`str.splitlines()` universal-newline semantics) with taint 2, then forwards structured health, process (`started`/`exited`/`restarted`), HTTP (cold/warm; `status_code=null` means no response), and `external_blocked` samples to Memory. Collections are capped at 64 items and log text at 4096 characters per item; over either limit rejects the whole request with HTTP 422. A `collected_at` that cannot be represented in UTC is also HTTP 422. Memory errors map as: 409 conflict, 503 unavailable (including transport failures), otherwise 502. Canonical notes live in the vault (`Docs/Services/Workflow.md`); see AGENTS.md §1.1.
+
+Back to [[Agent Team - Overview]].
