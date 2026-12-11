@@ -1,0 +1,18 @@
+{
+  "id": "octo-compose",
+  "title": "Octo service and storage wiring",
+  "extractor": {
+    "sources": [
+      ".github/projections/octo-compose/extract.py"
+    ],
+    "access": "files",
+    "command": [
+      "python3",
+      ".github/projections/octo-compose/extract.py"
+    ]
+  },
+  "renderer": "architecture",
+  "execution": {
+    "scope": ["deploy/compose.yaml"]
+  }
+}
