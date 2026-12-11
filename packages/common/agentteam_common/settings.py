@@ -36,18 +36,21 @@ class Settings:
     sandbox_network: str = "none"
     sandbox_cmd_timeout_s: float = 60
     triager_model: str = TRIAGER.model
+    triager_pool: str = TRIAGER.pool
     triager_max_tokens: int = TRIAGER.max_tokens
     triager_prompt_token_cap: int = TRIAGER.prompt_token_cap
     triager_timeout_s: float = TRIAGER.timeout_s
     triager_expected_generation_s: float = TRIAGER.expected_generation_s
     triager_wait_cap_s: float = 7200
     reproducer_model: str = REPRODUCER.model
+    reproducer_pool: str = REPRODUCER.pool
     reproducer_max_tokens: int = REPRODUCER.max_tokens
     reproducer_prompt_token_cap: int = REPRODUCER.prompt_token_cap
     reproducer_timeout_s: float = REPRODUCER.timeout_s
     reproducer_expected_generation_s: float = REPRODUCER.expected_generation_s
     reproducer_turn_cap: int = 6
     fixer_model: str = FIXER.model
+    fixer_pool: str = FIXER.pool
     fixer_max_tokens: int = FIXER.max_tokens
     fixer_prompt_token_cap: int = FIXER.prompt_token_cap
     fixer_timeout_s: float = FIXER.timeout_s
@@ -55,6 +58,7 @@ class Settings:
     fixer_turn_cap: int = 8
     fixer_max_attempts: int = 2
     tester_model: str = TESTER.model
+    tester_pool: str = TESTER.pool
     tester_max_tokens: int = TESTER.max_tokens
     tester_prompt_token_cap: int = TESTER.prompt_token_cap
     tester_timeout_s: float = TESTER.timeout_s
@@ -67,6 +71,7 @@ class Settings:
     groq_rpd: int = GROQ_DEFAULTS.rpd
     groq_tpd: int = GROQ_DEFAULTS.tpd
     models_free_hosts: tuple[str, ...] = (GROQ_ORIGIN,)
+    model_pools_file: str | None = None
     models_sqlite_path: str = "/var/lib/agent-team/models/models.sqlite"
     models_busy_timeout_ms: int = 5000
     models_budget_mode: str = "p1_estimate"

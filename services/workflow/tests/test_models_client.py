@@ -188,6 +188,60 @@ def test_model_settings_reject_non_allowlisted_host(monkeypatch):
         Settings.from_env()
 
 
+def test_toml_pool_registry_selects_allowlisted_free_model(monkeypatch, tmp_path):
+    config = tmp_path / "model-pools.toml"
+    config.write_text(
+        "[pools.openrouter]\n"
+        'base_url = "https://openrouter.ai/api/v1"\n'
+        'key_env = "OPENROUTER_API_KEY"\n'
+        'allowed_models = ["meta/muse-ember-1.1:free"]\n'
+        'adapter = "openrouter"\n'
+        "extra_fields = { provider = { allow_fallbacks = false } }\n"
+        "\n[pools.openrouter.limits]\n"
+        "rpm = 20\n"
+    )
+    monkeypatch.setenv("MODEL_POOLS_FILE", str(config))
+    monkeypatch.setenv(
+        "MODELS_FREE_HOSTS", "https://api.groq.com,https://openrouter.ai"
+    )
+    monkeypatch.setenv("TRIAGER_POOL", "openrouter")
+    monkeypatch.setenv("TRIAGER_MODEL", "meta/muse-ember-1.1:free")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-test-key")
+
+    settings = Settings.from_env()
+    authority = settings.validate_model_config()
+    selected = authority.pin_for("triager")
+    pool = authority.pool_for(selected)
+
+    assert selected.pool == "openrouter"
+    assert selected.model == "meta/muse-ember-1.1:free"
+    assert pool.key_env == "OPENROUTER_API_KEY"
+    assert pool.rpm == 20
+    assert pool.extra_fields == {"provider": {"allow_fallbacks": False}}
+    assert authority.key_for(pool) == "openrouter-test-key"
+    assert "openrouter-test-key" not in repr(settings)
+
+
+def test_openrouter_pool_rejects_non_free_model(monkeypatch, tmp_path):
+    config = tmp_path / "model-pools.toml"
+    config.write_text(
+        "[pools.openrouter]\n"
+        'base_url = "https://openrouter.ai/api/v1"\n'
+        'key_env = "OPENROUTER_API_KEY"\n'
+        'allowed_models = ["meta/muse-ember-1.1"]\n'
+        'adapter = "openrouter"\n'
+    )
+    monkeypatch.setenv("MODEL_POOLS_FILE", str(config))
+    monkeypatch.setenv(
+        "MODELS_FREE_HOSTS", "https://api.groq.com,https://openrouter.ai"
+    )
+    monkeypatch.setenv("TRIAGER_POOL", "openrouter")
+    monkeypatch.setenv("TRIAGER_MODEL", "meta/muse-ember-1.1")
+
+    with pytest.raises(ValueError, match=":free suffix"):
+        Settings.from_env()
+
+
 def test_model_outcome_is_a_single_flat_pydantic_model():
     outcome = ModelOutcome(
         outcome="completed",
