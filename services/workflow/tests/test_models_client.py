@@ -3,6 +3,7 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from threading import Event
 
 import httpx
@@ -16,6 +17,7 @@ from agentteam_contracts import (
 )
 from pydantic import ValidationError
 
+from services.workflow.app.models.adapters import adapter_for
 from services.workflow.app.models.client import (
     OUTPUT_RESERVE_TOKENS,
     ModelClient,
@@ -276,6 +278,31 @@ def test_model_client_routes_pool_key_body_and_ledger_without_failover(
         ).fetchone()
     assert tuple(row) == ("openrouter", "completed")
     assert receipt["action"] == "openrouter.chat_completion"
+
+
+def test_openrouter_adapter_placeholder_fixtures_are_not_groq_tool_errors():
+    fixture = json.loads(
+        (
+            Path(__file__).with_name("fixtures") / "provider_adapters_placeholder.json"
+        ).read_text()
+    )
+    assert fixture["notice"].startswith("PLACEHOLDER")
+    adapter = adapter_for("openrouter")
+    quota_response = httpx.Response(429, json=fixture["openrouter_quota_exhausted"])
+    rate_response = httpx.Response(429, json=fixture["openrouter_rate_limited"])
+    fixed_now = FIXED_NOW
+
+    quota = adapter.quota(
+        fixture["openrouter_quota_exhausted"], quota_response, fixed_now
+    )
+    retry_after = adapter.retry_after(
+        fixture["openrouter_rate_limited"], rate_response, fixed_now
+    )
+    tool_error = adapter.tool_call_failure(fixture["openrouter_tool_error"], True)
+
+    assert quota == (datetime(2026, 10, 31, tzinfo=UTC), "day_requests", "body")
+    assert retry_after == (None, 5.0)
+    assert tool_error is None
 
 
 def test_named_pool_locks_do_not_block_each_other(tmp_path):
