@@ -61,18 +61,21 @@ services:
       RESTATE_ADMIN_URL: http://restate:9070
       GITHUB_URL: http://github:8003
       MODEL_AUTHORITY_PROFILE: compose
+      TRIAGER_POOL: ${TRIAGER_POOL:-groq}
       TRIAGER_MODEL:
       TRIAGER_MAX_TOKENS:
       TRIAGER_PROMPT_TOKEN_CAP:
       TRIAGER_TIMEOUT_S:
       TRIAGER_EXPECTED_GENERATION_S:
       TRIAGER_WAIT_CAP_S: ${TRIAGER_WAIT_CAP_S:-7200}
+      REPRODUCER_POOL: ${REPRODUCER_POOL:-groq}
       REPRODUCER_MODEL:
       REPRODUCER_MAX_TOKENS:
       REPRODUCER_PROMPT_TOKEN_CAP:
       REPRODUCER_TIMEOUT_S:
       REPRODUCER_EXPECTED_GENERATION_S:
       REPRODUCER_TURN_CAP: ${REPRODUCER_TURN_CAP:-10}
+      FIXER_POOL: ${FIXER_POOL:-groq}
       FIXER_MODEL:
       FIXER_MAX_TOKENS:
       FIXER_PROMPT_TOKEN_CAP:
@@ -80,6 +83,7 @@ services:
       FIXER_EXPECTED_GENERATION_S:
       FIXER_TURN_CAP: ${FIXER_TURN_CAP:-8}
       FIXER_MAX_ATTEMPTS: ${FIXER_MAX_ATTEMPTS:-2}
+      TESTER_POOL: ${TESTER_POOL:-groq}
       TESTER_MODEL:
       TESTER_MAX_TOKENS:
       TESTER_PROMPT_TOKEN_CAP:
@@ -90,18 +94,23 @@ services:
       SANDBOX_NETWORK: ${SANDBOX_NETWORK:-none}
       SANDBOX_CMD_TIMEOUT_S: ${SANDBOX_CMD_TIMEOUT_S:-60}
       GROQ_BASE_URL:
-      GROQ_API_KEY: ${GROQ_API_KEY:?GROQ_API_KEY must be set}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
       GROQ_RESET_TZ:
       GROQ_RPM:
       GROQ_TPM:
       GROQ_RPD:
       GROQ_TPD:
-      MODELS_FREE_HOSTS:
+      MODELS_FREE_HOSTS: ${MODELS_FREE_HOSTS:-}
+      MODEL_POOLS_FILE: ${MODEL_POOLS_FILE:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       MODELS_SQLITE_PATH: /var/lib/agent-team/models/models.sqlite
       MODELS_BUSY_TIMEOUT_MS: ${MODELS_BUSY_TIMEOUT_MS:-5000}
       MODELS_BUDGET_MODE: ${MODELS_BUDGET_MODE:-p1_estimate}
+    env_file:
+      - ${MODEL_POOLS_ENV_FILE:-/dev/null}
     volumes:
       - models-data:/var/lib/agent-team/models
+      - "${MODEL_POOLS_FILE:-/dev/null}:${MODEL_POOLS_FILE:-/dev/null}:ro"
       - /var/run/docker.sock:/var/run/docker.sock
       - ${SANDBOX_REPO_HOST_PATH:-../repos/sqlparse}:/repos/sandbox-repo:ro
     depends_on:
