@@ -280,6 +280,38 @@ def test_model_client_routes_pool_key_body_and_ledger_without_failover(
     assert receipt["action"] == "openrouter.chat_completion"
 
 
+def test_openrouter_provider_error_redacts_its_configured_key(monkeypatch, tmp_path):
+    config = tmp_path / "model-pools.toml"
+    config.write_text(
+        "[pools.openrouter]\n"
+        'base_url = "https://openrouter.ai/api/v1"\n'
+        'key_env = "OPENROUTER_API_KEY"\n'
+        'allowed_models = ["meta/muse-ember-1.1:free"]\n'
+        'adapter = "openrouter"\n'
+    )
+    monkeypatch.setenv("MODEL_POOLS_FILE", str(config))
+    monkeypatch.setenv(
+        "MODELS_FREE_HOSTS", "https://api.groq.com,https://openrouter.ai"
+    )
+    monkeypatch.setenv("TRIAGER_POOL", "openrouter")
+    monkeypatch.setenv("TRIAGER_MODEL", "meta/muse-ember-1.1:free")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-private-key")
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400,
+            json={"error": {"message": "rejected openrouter-private-key"}},
+        )
+
+    client, _ = make_client(tmp_path, provider)
+    outcome = client.call(model_request())
+
+    assert outcome.error_code == "provider_http_400"
+    assert outcome.reason is not None
+    assert "openrouter-private-key" not in outcome.reason
+    assert "[REDACTED]" in outcome.reason
+
+
 def test_openrouter_adapter_placeholder_fixtures_are_not_groq_tool_errors():
     fixture = json.loads(
         (
@@ -311,10 +343,14 @@ def test_named_pool_locks_do_not_block_each_other(tmp_path):
     )
     store = Store(settings)
 
-    with store.try_provider_slot("groq") as groq_slot:
-        with store.try_provider_slot("openrouter") as other_slot:
-            assert groq_slot
-            assert other_slot
+    with (
+        store.try_provider_slot("groq") as groq_slot,
+        store.try_provider_slot("openrouter") as other_slot,
+    ):
+        assert groq_slot
+        assert other_slot
+    assert store._provider_lock_path.name == "models.sqlite.provider.lock"
+    assert (tmp_path / "models.sqlite.openrouter.provider.lock").exists()
 
 
 def test_openrouter_pool_rejects_non_free_model(monkeypatch, tmp_path):

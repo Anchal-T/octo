@@ -74,8 +74,8 @@ _GROQ_FIELDS = ("base_url", "reset_tz", "rpm", "tpm", "rpd", "tpd")
 
 
 def _env_value(
-    name: str, default: str | int | float, *, empty_uses_default: bool
-) -> str | int | float:
+    name: str, default: str | float, *, empty_uses_default: bool
+) -> str | float:
     value = os.getenv(name.upper())
     if value is None or (empty_uses_default and not value):
         return default
@@ -119,17 +119,17 @@ def _external_pools(path: str | None) -> dict[str, Pool]:
         raw = tomllib.load(file)
     configured = raw.get("pools", {})
     if not isinstance(configured, dict):
-        raise ValueError("MODEL_POOLS_FILE must contain a [pools.<name>] table")
+        raise TypeError("MODEL_POOLS_FILE must contain a [pools.<name>] table")
     pools: dict[str, Pool] = {}
     for name, config in configured.items():
         if name == "groq" or not re.fullmatch(r"[A-Za-z0-9_-]+", name):
             raise ValueError(f"invalid or reserved model pool name: {name!r}")
         if not isinstance(config, dict):
-            raise ValueError(f"pool {name!r} must be a TOML table")
+            raise TypeError(f"pool {name!r} must be a TOML table")
         try:
             limits = config.get("limits", {})
             if not isinstance(limits, dict):
-                raise ValueError(f"pool {name!r} limits must be a TOML table")
+                raise TypeError(f"pool {name!r} limits must be a TOML table")
             config = {**config, **limits}
             models = frozenset(config["allowed_models"])
             pool = Pool(
