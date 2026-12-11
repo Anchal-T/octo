@@ -85,14 +85,24 @@ class ModelClient:
         adapter = adapter_for(pool.adapter)
         strict = self.settings.models_budget_mode == "strict"
         sampling_json, sampling, payload_sha256, prompt_tokens = _payload_identity(
-            request, pin, strict=strict
+            request, pin, strict=strict, pool=pool
         )
-        request_identity = f"{request.run_id}|{request.step}|{request.role}|{pin.model}|{payload_sha256}"
-        if pin.pool != "groq":
-            request_identity = f"{request_identity}|pool={pin.pool}"
-        request_id = stable_id("mc", request_identity)
+        request_id = stable_id(
+            "mc",
+            f"{request.run_id}|{request.step}|{request.role}|{pin.model}|{payload_sha256}",
+        )
         overall_started = self._now()
         call_started_mono = self.monotonic()
+        if pin.pool != "groq" and not self.authority.key_for(pool):
+            return self._uncalled_outcome(
+                request,
+                request_id,
+                pin,
+                "failed",
+                "provider_key_missing",
+                f"no API key is configured for model pool {pin.pool!r}",
+                overall_started,
+            )
         output_reserve = (
             sampling["max_tokens"]
             if strict
@@ -981,7 +991,11 @@ class ModelClient:
 
 
 def _payload_identity(
-    request: ModelCallRequest, pin: Pin, *, strict: bool = False
+    request: ModelCallRequest,
+    pin: Pin,
+    *,
+    strict: bool = False,
+    pool: Pool | None = None,
 ) -> tuple[str, dict[str, Any], str, int]:
     sampling = request.sampling.model_dump(mode="json", exclude_none=True)
     sampling["max_tokens"] = sampling.get("max_tokens") or pin.max_tokens
@@ -996,8 +1010,16 @@ def _payload_identity(
     prompt_tokens = prompt_tokens_for_bytes(
         len(prompt_json.encode("utf-8")), len(request.messages), strict=strict
     )
+    payload_identity = {**prompt_payload, "sampling": sampling}
+    if pool is not None and pool.pool != "groq":
+        payload_identity["provider_pool"] = {
+            "name": pool.pool,
+            "base_url": pool.base_url,
+            "adapter": pool.adapter,
+            "extra_fields": pool.extra_fields,
+        }
     payload_json = json.dumps(
-        {**prompt_payload, "sampling": sampling},
+        payload_identity,
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,

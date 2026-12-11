@@ -29,14 +29,18 @@ A pool entry declares `base_url`, `key_env`, `allowed_models`, optional
 `reset_tz`, optional `rpm`/`rpd`/`tpm`/`tpd` limits, and optional `extra_fields`.
 Omitted limits are not enforced. Put secret values only in their named
 environment variables (Compose can load an optional `MODEL_POOLS_ENV_FILE`);
-TOML stores the environment-variable name, not the key.
+TOML stores the environment-variable name, not the key. A selected non-Groq pool
+with a missing key fails before the request is sent.
 
 Every configured pool host must be HTTPS and included in `MODELS_FREE_HOSTS`,
 which still defaults to Groq only. A pool's credential is sent only to its own
 host, redirects are disabled, and there is no automatic pool or model failover.
 The built-in Groq pool keeps its existing lock file name; each other pool has an
 independent lock. Pool names are persisted as provider labels in outcomes and
-ledger rows. OpenRouter entries use `adapter = "openrouter"` and require model
+ledger rows. Groq request IDs retain their previous derivation; non-Groq request
+IDs also bind the pool endpoint, adapter, and extra request fields. Refused
+requests count against external-pool limits, while Groq's existing accounting is
+unchanged. OpenRouter entries use `adapter = "openrouter"` and require model
 ids ending in `:free`. OpenRouter's initial `reset_tz = "UTC"` is unverified;
 limits and provider error formats should be confirmed before enabling live use.
 

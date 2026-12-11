@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import tomllib
@@ -126,29 +127,74 @@ def _external_pools(path: str | None) -> dict[str, Pool]:
             raise ValueError(f"invalid or reserved model pool name: {name!r}")
         if not isinstance(config, dict):
             raise TypeError(f"pool {name!r} must be a TOML table")
-        try:
-            limits = config.get("limits", {})
-            if not isinstance(limits, dict):
-                raise TypeError(f"pool {name!r} limits must be a TOML table")
-            config = {**config, **limits}
-            models = frozenset(config["allowed_models"])
-            pool = Pool(
-                pool=name,
-                base_url=str(config["base_url"]).rstrip("/"),
-                key_env=str(config["key_env"]),
-                allowed_models=models,
-                reset_tz=str(config.get("reset_tz", "UTC")),
-                rpm=_optional_limit(config, "rpm"),
-                tpm=_optional_limit(config, "tpm"),
-                rpd=_optional_limit(config, "rpd"),
-                tpd=_optional_limit(config, "tpd"),
-                extra_fields=config.get("extra_fields", {}),
-                adapter=str(config.get("adapter", "openai")),
+        limits = config.get("limits", {})
+        if not isinstance(limits, dict):
+            raise TypeError(f"pool {name!r} limits must be a TOML table")
+        config = {**config, **limits}
+        model_ids = config.get("allowed_models")
+        extra_fields = config.get("extra_fields", {})
+        if (
+            not isinstance(model_ids, list)
+            or not model_ids
+            or any(
+                not isinstance(model_id, str) or not model_id for model_id in model_ids
             )
-        except (KeyError, TypeError) as error:
+        ):
+            raise ValueError(
+                f"pool {name!r} allowed_models must be a non-empty string array"
+            )
+        if not isinstance(extra_fields, dict):
+            raise TypeError(f"pool {name!r} extra_fields must be a TOML table")
+        reserved_fields = {
+            "model",
+            "messages",
+            "temperature",
+            "top_p",
+            "seed",
+            "max_tokens",
+            "tools",
+            "tool_choice",
+        }
+        if reserved_fields.intersection(extra_fields):
+            raise ValueError(
+                f"pool {name!r} extra_fields cannot replace request fields"
+            )
+        try:
+            json.dumps(extra_fields, sort_keys=True, allow_nan=False)
+        except (TypeError, ValueError) as error:
+            raise ValueError(
+                f"pool {name!r} extra_fields must be JSON-compatible"
+            ) from error
+        try:
+            base_url = config["base_url"]
+            key_env = config["key_env"]
+        except KeyError as error:
             raise ValueError(
                 f"pool {name!r} requires base_url, key_env, and allowed_models"
             ) from error
+        if not isinstance(base_url, str) or not isinstance(key_env, str):
+            raise TypeError(f"pool {name!r} base_url and key_env must be strings")
+        adapter = config.get("adapter")
+        if adapter is None:
+            host = urlsplit(base_url).hostname or ""
+            adapter = (
+                "openrouter"
+                if host == "openrouter.ai" or host.endswith(".openrouter.ai")
+                else "openai"
+            )
+        pool = Pool(
+            pool=name,
+            base_url=base_url.rstrip("/"),
+            key_env=key_env,
+            allowed_models=frozenset(model_ids),
+            reset_tz=str(config.get("reset_tz", "UTC")),
+            rpm=_optional_limit(config, "rpm"),
+            tpm=_optional_limit(config, "tpm"),
+            rpd=_optional_limit(config, "rpd"),
+            tpd=_optional_limit(config, "tpd"),
+            extra_fields=extra_fields,
+            adapter=str(adapter),
+        )
         pools[name] = pool
     return pools
 
@@ -218,8 +264,15 @@ class ModelAuthority:
         for name, pool in self.pools.items():
             if name != "groq":
                 self._keys[name] = os.getenv(pool.key_env, "")
+        seen_keys: set[str] = set()
+        for key in self._keys.values():
+            if key and key in seen_keys:
+                raise ValueError("each model pool must use a distinct API key")
+            if key:
+                seen_keys.add(key)
 
     def _validate_pools(self, settings: "Settings") -> None:
+        key_env_owners = {"GROQ_API_KEY": "groq"}
         for name, pool in self.pools.items():
             base = urlsplit(pool.base_url)
             origin = f"{base.scheme}://{base.netloc}"
@@ -257,10 +310,15 @@ class ModelAuthority:
                 raise ValueError(
                     f"pool {name!r} limits must be positive when configured"
                 )
-            if not pool.key_env or not pool.key_env.replace("_", "").isalnum():
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", pool.key_env):
                 raise ValueError(
                     f"pool {name!r} key_env must be an environment variable name"
                 )
+            if name != "groq" and pool.key_env in key_env_owners:
+                raise ValueError(
+                    f"pool {name!r} must use a key_env unique to its own pool"
+                )
+            key_env_owners[pool.key_env] = name
             try:
                 ZoneInfo(pool.reset_tz)
             except ZoneInfoNotFoundError as error:

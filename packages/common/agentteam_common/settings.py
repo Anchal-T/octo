@@ -66,15 +66,16 @@ class Settings:
     groq_base_url: str = GROQ_DEFAULTS.base_url
     groq_api_key: str = field(default="", repr=False)
     groq_reset_tz: str = GROQ_DEFAULTS.reset_tz
-    groq_rpm: int = GROQ_DEFAULTS.rpm
-    groq_tpm: int = GROQ_DEFAULTS.tpm
-    groq_rpd: int = GROQ_DEFAULTS.rpd
-    groq_tpd: int = GROQ_DEFAULTS.tpd
+    groq_rpm: int = int(GROQ_DEFAULTS.rpm or 0)
+    groq_tpm: int = int(GROQ_DEFAULTS.tpm or 0)
+    groq_rpd: int = int(GROQ_DEFAULTS.rpd or 0)
+    groq_tpd: int = int(GROQ_DEFAULTS.tpd or 0)
     models_free_hosts: tuple[str, ...] = (GROQ_ORIGIN,)
     model_pools_file: str | None = None
     models_sqlite_path: str = "/var/lib/agent-team/models/models.sqlite"
     models_busy_timeout_ms: int = 5000
     models_budget_mode: str = "p1_estimate"
+    model_require_pool_keys: bool = False
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -118,6 +119,10 @@ class Settings:
             ),
             models_busy_timeout_ms=int(os.getenv("MODELS_BUSY_TIMEOUT_MS", "5000")),
             models_budget_mode=os.getenv("MODELS_BUDGET_MODE", "p1_estimate"),
+            model_require_pool_keys=os.getenv(
+                "MODEL_REQUIRE_POOL_KEYS", "false"
+            ).lower()
+            in {"1", "true", "yes"},
         )
         settings.validate_model_config(strict_all_roles=True)
         return settings
@@ -128,6 +133,13 @@ class Settings:
         if self.models_budget_mode not in {"p1_estimate", "strict"}:
             raise ValueError("MODELS_BUDGET_MODE must be p1_estimate or strict")
         authority = ModelAuthority(self, strict_all_roles=strict_all_roles)
+        if self.model_require_pool_keys:
+            for role in ("triager", "reproducer", "fixer", "tester"):
+                pool = authority.pool_for(authority.pin_for(role))
+                if not authority.key_for(pool).strip():
+                    raise ValueError(
+                        f"{role.upper()}_POOL requires a key in {pool.key_env}"
+                    )
         if self.triager_wait_cap_s <= 0:
             raise ValueError("triager timeout and generation settings are invalid")
         if (

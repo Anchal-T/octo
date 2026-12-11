@@ -61,6 +61,7 @@ services:
       RESTATE_ADMIN_URL: http://restate:9070
       GITHUB_URL: http://github:8003
       MODEL_AUTHORITY_PROFILE: compose
+      MODEL_REQUIRE_POOL_KEYS: "true"
       TRIAGER_POOL: ${TRIAGER_POOL:-groq}
       TRIAGER_MODEL:
       TRIAGER_MAX_TOKENS:
