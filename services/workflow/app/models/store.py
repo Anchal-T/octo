@@ -36,7 +36,7 @@ _RECEIPT_VIEW = """
 CREATE VIEW IF NOT EXISTS side_effect_receipt AS
 SELECT
     attempt.request_id || ':' || attempt.retry_ordinal AS idempotency_key,
-    'groq.chat_completion' AS action,
+    attempt.pool || '.chat_completion' AS action,
     COALESCE(attempt.target, attempt.run_id) AS target,
     attempt.payload_sha256 AS request_sha256,
     CASE WHEN attempt.send_phase = 'unknown' THEN 'outcome_unknown'
@@ -54,6 +54,7 @@ class Store:
     def __init__(self, settings: Settings) -> None:
         self.path = settings.models_sqlite_path
         ledger_path = Path(self.path).resolve()
+        self._ledger_path = ledger_path
         self._provider_lock_path = ledger_path.with_name(
             f"{ledger_path.name}.provider.lock"
         )
@@ -70,16 +71,23 @@ class Store:
             if "target" not in columns:
                 connection.execute("ALTER TABLE call_attempt ADD COLUMN target TEXT")
             if "send_phase" not in columns:
-                connection.execute("ALTER TABLE call_attempt ADD COLUMN send_phase TEXT")
+                connection.execute(
+                    "ALTER TABLE call_attempt ADD COLUMN send_phase TEXT"
+                )
                 connection.execute("DROP VIEW IF EXISTS side_effect_receipt")
             if "tokens_accounted" not in columns:
-                connection.execute("ALTER TABLE call_attempt ADD COLUMN tokens_accounted INTEGER")
+                connection.execute(
+                    "ALTER TABLE call_attempt ADD COLUMN tokens_accounted INTEGER"
+                )
             if "failure_json" not in columns:
-                connection.execute("ALTER TABLE call_attempt ADD COLUMN failure_json TEXT")
+                connection.execute(
+                    "ALTER TABLE call_attempt ADD COLUMN failure_json TEXT"
+                )
             if "budget_mode" not in columns:
                 connection.execute(
                     "ALTER TABLE call_attempt ADD COLUMN budget_mode TEXT NOT NULL DEFAULT 'p1_estimate'"
                 )
+            connection.execute("DROP VIEW IF EXISTS side_effect_receipt")
             connection.execute(_RECEIPT_VIEW)
 
     @contextmanager
@@ -106,10 +114,15 @@ class Store:
         return connection
 
     @contextmanager
-    def try_provider_slot(self) -> Iterator[bool]:
+    def try_provider_slot(self, pool: str = "groq") -> Iterator[bool]:
         # Closing the descriptor releases the slot, including on process exit.
         # Workers must share both the ledger and this lock file on the same host.
-        with self._provider_lock_path.open("ab") as lock:
+        lock_path = self._provider_lock_path
+        if pool != "groq":
+            lock_path = self._ledger_path.with_name(
+                f"{self._ledger_path.name}.{pool}.provider.lock"
+            )
+        with lock_path.open("ab") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -239,7 +252,12 @@ class Store:
             connection.execute(
                 "UPDATE call_attempt SET state = 'completed', send_phase = 'sent', "
                 "decided_at = ?, tokens_accounted = ? WHERE request_id = ? AND retry_ordinal = ?",
-                (_iso(outcome.decided_at), tokens_accounted, outcome.request_id, retry_ordinal),
+                (
+                    _iso(outcome.decided_at),
+                    tokens_accounted,
+                    outcome.request_id,
+                    retry_ordinal,
+                ),
             )
             self._insert_log(connection, log_row)
 

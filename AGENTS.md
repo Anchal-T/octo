@@ -138,6 +138,19 @@ Some notes predate these. These win:
 - **Free models only in the initial phase**: free API tiers (and free GPUs if ever
   needed). Paid APIs may be considered later, only when Anchal says so. Keep the
   model layer provider-agnostic so switching is a config change.
+- **Provider pools (2026-12-12):** Groq remains the default pool for all current
+  roles when no pool selectors are set. `TRIAGER_POOL`, `REPRODUCER_POOL`,
+  `FIXER_POOL`, and `TESTER_POOL` select a named pool; the corresponding
+  `*_MODEL` must be allowlisted by that pool. The built-in Groq pool keeps the
+  existing `GROQ_*` settings and Groq request identity. Additional pools are
+  declared in TOML via `MODEL_POOLS_FILE`; TOML contains key environment-variable
+  names only (`key_env`), never key values. Optional `rpm`, `rpd`, `tpm`, and
+  `tpd` limits are not enforced when omitted. `MODELS_FREE_HOSTS` defaults to
+  Groq only, and each pool's key is sent only to that pool's HTTPS host. Do not
+  add automatic pool/model failover. OpenRouter model ids must end in `:free`;
+  its initial reset timezone is UTC and has not been verified. Supply
+  `GROQ_API_KEY` only when a role uses Groq, and expose other pool keys through
+  `MODEL_POOLS_ENV_FILE` or the service environment.
 - **Commit-DAG validity** has been prototyped: facts carry `valid_from_commit`, a
   `fact_closures` table has one row per closing commit, the ancestor set is
   computed in Python, and merges also diff against their second parent. XTDB

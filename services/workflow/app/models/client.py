@@ -1,13 +1,11 @@
 import json
 import logging
-import math
 import re
 import sqlite3
 import time
 from collections.abc import Callable
 from contextlib import ExitStack
-from datetime import UTC, datetime, timedelta
-from email.utils import parsedate_to_datetime
+from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Any
 
@@ -16,6 +14,7 @@ from agentteam_common import Settings, stable_id
 from agentteam_contracts import ModelCallRequest, ModelOutcome
 from pydantic import ValidationError
 
+from .adapters import adapter_for
 from .budget import prompt_tokens_for_bytes, supports_strict_prompt
 from .ledger import Ledger, Reservation
 from .pools import Pin, Pool
@@ -65,11 +64,15 @@ class ModelClient:
         self.monotonic = monotonic
         self.sleep = sleep
 
-    def call(self, request: ModelCallRequest, *, retry_refused: bool = False) -> ModelOutcome:
+    def call(
+        self, request: ModelCallRequest, *, retry_refused: bool = False
+    ) -> ModelOutcome:
+        pin = self.authority.pin_for(request.role, model=request.model)
+        pool = self.authority.pool_for(pin)
         with ExitStack() as stack:
             slot: bool | OSError
             try:
-                slot = stack.enter_context(self.store.try_provider_slot())
+                slot = stack.enter_context(self.store.try_provider_slot(pool.pool))
             except OSError as error:
                 slot = error
             return self._call(request, slot, retry_refused=retry_refused)
@@ -78,10 +81,11 @@ class ModelClient:
         self, request: ModelCallRequest, slot: bool | OSError, *, retry_refused: bool
     ) -> ModelOutcome:
         pin = self.authority.pin_for(request.role, model=request.model)
-        pool = self.authority.pool
+        pool = self.authority.pool_for(pin)
+        adapter = adapter_for(pool.adapter)
         strict = self.settings.models_budget_mode == "strict"
         sampling_json, sampling, payload_sha256, prompt_tokens = _payload_identity(
-            request, pin, strict=strict
+            request, pin, strict=strict, pool=pool
         )
         request_id = stable_id(
             "mc",
@@ -89,8 +93,20 @@ class ModelClient:
         )
         overall_started = self._now()
         call_started_mono = self.monotonic()
+        if pin.pool != "groq" and not self.authority.key_for(pool):
+            return self._uncalled_outcome(
+                request,
+                request_id,
+                pin,
+                "failed",
+                "provider_key_missing",
+                f"no API key is configured for model pool {pin.pool!r}",
+                overall_started,
+            )
         output_reserve = (
-            sampling["max_tokens"] if strict else min(pin.max_tokens, OUTPUT_RESERVE_TOKENS)
+            sampling["max_tokens"]
+            if strict
+            else min(pin.max_tokens, OUTPUT_RESERVE_TOKENS)
         )
         tokens_est = prompt_tokens + output_reserve
 
@@ -129,7 +145,9 @@ class ModelClient:
                 "strict token admission requires text-only system, user and assistant messages",
                 overall_started,
             )
-        if prompt_tokens > pin.prompt_token_cap or tokens_est > pool.tpm:
+        if prompt_tokens > pin.prompt_token_cap or (
+            pool.tpm is not None and tokens_est > pool.tpm
+        ):
             return self._uncalled_outcome(
                 request,
                 request_id,
@@ -153,7 +171,7 @@ class ModelClient:
                     request, request_id, pin, error, overall_started
                 )
             if completion is not None:
-                return self._cached(completion, 0, role=request.role)
+                return self._cached(completion, 0, role=request.role, provider=pin.pool)
             return self._in_flight(
                 request,
                 request_id,
@@ -188,6 +206,7 @@ class ModelClient:
                     reservation.completion,
                     reservation.retry_ordinal,
                     role=request.role,
+                    provider=pin.pool,
                 )
             if reservation.status in ("in_flight", "pool_busy"):
                 return self._in_flight(request, request_id, pin, reservation, started)
@@ -286,7 +305,7 @@ class ModelClient:
                 status = response.status_code
                 finished = self._now()
                 body = _json_object(response)
-                quota = _provider_quota(body, response, finished)
+                quota = adapter.quota(body, response, finished)
             except Exception:  # noqa: BLE001 — settle any failure after reservation.
                 return self._fail_reserved(
                     request,
@@ -328,10 +347,9 @@ class ModelClient:
                 return outcome
 
             if status in (429, 503):
-                retry_after_raw = response.headers.get("retry-after")
-                retry_after = _retry_after_seconds(retry_after_raw, finished)
-                if retry_after is None:
-                    retry_after = _body_retry_after(body, finished)
+                retry_after_raw, retry_after = adapter.retry_after(
+                    body, response, finished
+                )
                 if retry_after is None:
                     retry_after = 5.0
                 elapsed = max(0.0, self.monotonic() - call_started_mono)
@@ -394,10 +412,9 @@ class ModelClient:
                 return outcome
 
             if status == 408 or status >= 500:
-                retry_after_raw = response.headers.get("retry-after")
-                retry_after = _retry_after_seconds(retry_after_raw, finished)
-                if retry_after is None:
-                    retry_after = _body_retry_after(body, finished)
+                retry_after_raw, retry_after = adapter.retry_after(
+                    body, response, finished
+                )
                 if retry_after is None:
                     retry_after = 5.0
                 error_code = _provider_error_code(status)
@@ -429,23 +446,16 @@ class ModelClient:
                 return outcome
 
             if status < 200 or status >= 300:
-                tool_error = None
-                if status == 400 and request.tools:
-                    try:
-                        error = response.json().get("error", {})
-                        message = error.get("message", "")
-                        if (
-                            error.get("code") == "tool_use_failed"
-                            and isinstance(message, str)
-                            and "tool call validation failed" in message.lower()
-                        ):
-                            tool_error = " ".join(
-                                _provider_error_body(
-                                    message, self.settings.groq_api_key
-                                ).split()
-                            )[:512]
-                    except (ValueError, AttributeError):
-                        pass
+                tool_message = adapter.tool_call_failure(body, bool(request.tools))
+                tool_error = (
+                    " ".join(
+                        _provider_error_body(
+                            tool_message, *self.authority.configured_keys()
+                        ).split()
+                    )[:512]
+                    if status == 400 and tool_message
+                    else None
+                )
                 outcome = self._result(
                     "failed",
                     request,
@@ -459,7 +469,9 @@ class ModelClient:
                     if tool_error
                     else _provider_error_code(status),
                     provider_error_body=(
-                        _provider_error_body(response.text, self.settings.groq_api_key)
+                        _provider_error_body(
+                            response.text, *self.authority.configured_keys()
+                        )
                         if tool_error
                         else None
                     ),
@@ -467,7 +479,7 @@ class ModelClient:
                         tool_error
                         if tool_error
                         else f"provider rejected the model call; response body: "
-                        f"{_provider_error_body(response.text, self.settings.groq_api_key)}"
+                        f"{_provider_error_body(response.text, *self.authority.configured_keys())}"
                         if status == 400 and response.text
                         else "provider rejected the model call"
                     ),
@@ -577,7 +589,9 @@ class ModelClient:
                 tokens_out=tokens_out,
                 http_status=status,
             )
-            token_charge = _reported_token_charge(body, tokens_in, tokens_out) if strict else None
+            token_charge = (
+                _reported_token_charge(body, tokens_in, tokens_out) if strict else None
+            )
             decision = (
                 "usage_over_reservation"
                 if token_charge is not None and token_charge > tokens_est
@@ -638,10 +652,11 @@ class ModelClient:
             body["tools"] = request.tools
         if request.tool_choice is not None:
             body["tool_choice"] = request.tool_choice
+        body.update(pool.extra_fields)
         return self.http.post(
             f"{pool.base_url}/chat/completions",
             json=body,
-            headers={"Authorization": f"Bearer {self.settings.groq_api_key}"},
+            headers={"Authorization": f"Bearer {self.authority.key_for(pool)}"},
             timeout=remaining,
             follow_redirects=False,
         )
@@ -758,9 +773,12 @@ class ModelClient:
         retry_ordinal: int,
         *,
         role: str = "triager",
+        provider: str | None = None,
     ) -> ModelOutcome:
         if completion is None:
             raise RuntimeError("cached reservation is missing its completion")
+        if completion.provider is None and provider is not None:
+            completion = completion.model_copy(update={"provider": provider})
         self._record_without_attempt(
             completion,
             role=role,
@@ -961,6 +979,7 @@ class ModelClient:
             request_id=request_id,
             decided_at=decided_at or self._now(),
             model_pinned=pin.model,
+            provider=pin.pool,
             run_id=request.run_id,
             step=request.step,
             started_at=started,
@@ -976,7 +995,11 @@ class ModelClient:
 
 
 def _payload_identity(
-    request: ModelCallRequest, pin: Pin, *, strict: bool = False
+    request: ModelCallRequest,
+    pin: Pin,
+    *,
+    strict: bool = False,
+    pool: Pool | None = None,
 ) -> tuple[str, dict[str, Any], str, int]:
     sampling = request.sampling.model_dump(mode="json", exclude_none=True)
     sampling["max_tokens"] = sampling.get("max_tokens") or pin.max_tokens
@@ -991,8 +1014,16 @@ def _payload_identity(
     prompt_tokens = prompt_tokens_for_bytes(
         len(prompt_json.encode("utf-8")), len(request.messages), strict=strict
     )
+    payload_identity = {**prompt_payload, "sampling": sampling}
+    if pool is not None and pool.pool != "groq":
+        payload_identity["provider_pool"] = {
+            "name": pool.pool,
+            "base_url": pool.base_url,
+            "adapter": pool.adapter,
+            "extra_fields": pool.extra_fields,
+        }
     payload_json = json.dumps(
-        {**prompt_payload, "sampling": sampling},
+        payload_identity,
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,
@@ -1000,81 +1031,6 @@ def _payload_identity(
     payload_sha256 = sha256(payload_json.encode("utf-8")).hexdigest()
     sampling_json = json.dumps(sampling, sort_keys=True, separators=(",", ":"))
     return sampling_json, sampling, payload_sha256, prompt_tokens
-
-
-def _retry_after_seconds(value: str | None, now: datetime) -> float | None:
-    if not value:
-        return None
-    seconds = _finite_seconds(value)
-    if seconds is not None:
-        return seconds
-    try:
-        retry_at = parsedate_to_datetime(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    if retry_at.tzinfo is None or retry_at.utcoffset() is None:
-        return None
-    return max(0.0, (retry_at - now).total_seconds())
-
-
-def _body_retry_after(body: dict[str, Any], now: datetime) -> float | None:
-    value = body.get("retry_in")
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return _finite_seconds(value)
-    retry_at = _parse_datetime(body.get("retry_at"))
-    if retry_at is not None:
-        return max(0.0, (retry_at - now).total_seconds())
-    return None
-
-
-def _provider_quota(
-    body: dict[str, Any], response: httpx.Response, now: datetime
-) -> tuple[datetime, str, str] | None:
-    error = body.get("error")
-    if isinstance(error, dict):
-        code = error.get("code")
-    else:
-        code = error
-    if code != "quota_exhausted":
-        return None
-    scope = body.get("scope")
-    if scope not in {
-        "minute_requests",
-        "minute_tokens",
-        "day_requests",
-        "day_tokens",
-        "week_requests",
-    }:
-        return None
-    retry_at = _parse_datetime(body.get("retry_at"))
-    if retry_at is not None:
-        return retry_at, scope, "body"
-    retry_after = _retry_after_seconds(response.headers.get("retry-after"), now)
-    if retry_after is not None:
-        return now + timedelta(seconds=retry_after), scope, "header"
-    return None
-
-
-def _finite_seconds(value: Any) -> float | None:
-    if isinstance(value, bool):
-        return None
-    try:
-        seconds = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return max(0.0, seconds) if math.isfinite(seconds) else None
-
-
-def _parse_datetime(value: Any) -> datetime | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        return None
-    return parsed.astimezone(UTC)
 
 
 def _json_object(response: httpx.Response) -> dict[str, Any]:
@@ -1125,7 +1081,9 @@ def _completion_fields(
     return model, content, tool_calls, prompt_tokens, completion_tokens
 
 
-def _reported_token_charge(body: dict[str, Any], tokens_in: int, tokens_out: int) -> int | None:
+def _reported_token_charge(
+    body: dict[str, Any], tokens_in: int, tokens_out: int
+) -> int | None:
     usage = body.get("usage")
     if (
         isinstance(usage, dict)
@@ -1143,8 +1101,10 @@ def _provider_error_code(status: int) -> str:
     return f"provider_http_{status}"
 
 
-def _provider_error_body(body: str, groq_api_key: str) -> str:
-    redacted = body.replace(groq_api_key, "[REDACTED]") if groq_api_key else body
+def _provider_error_body(body: str, *keys: str) -> str:
+    redacted = body
+    for key in keys:
+        redacted = redacted.replace(key, "[REDACTED]")
     redacted = _PROVIDER_SECRET_FIELD_RE.sub(r'\1"[REDACTED]"', redacted)
     redacted = _PROVIDER_BEARER_RE.sub(r"\1[REDACTED]", redacted)
     encoded = redacted.encode("utf-8")

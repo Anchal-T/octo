@@ -3,6 +3,7 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from threading import Event
 
 import httpx
@@ -16,6 +17,7 @@ from agentteam_contracts import (
 )
 from pydantic import ValidationError
 
+from services.workflow.app.models.adapters import adapter_for
 from services.workflow.app.models.client import (
     OUTPUT_RESERVE_TOKENS,
     ModelClient,
@@ -1331,3 +1333,410 @@ def test_strict_admission_accounts_for_a_reported_overrun(tmp_path):
     assert decision == "usage_over_reservation"
     assert worker.call(model_request(run_id="next")).scope == "day_tokens"
     assert sends == 1
+
+
+def test_groq_wire_ledger_identity_and_error_contract_are_stable(tmp_path, monkeypatch):
+    groq_key = "groq-test-key"
+    monkeypatch.setenv("GROQ_API_KEY", groq_key)
+    requests = []
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            400,
+            json={"error": {"message": "invalid tool-call history"}},
+        )
+
+    client, _ = make_client(tmp_path, provider)
+    outcome = client.call(model_request())
+
+    assert requests[0].url == "https://api.groq.com/openai/v1/chat/completions"
+    assert requests[0].headers["authorization"] == f"Bearer {groq_key}"
+    assert requests[0].content == (
+        b'{"model":"openai/gpt-oss-20b","messages":[{"role":"user",'
+        b'"content":"Example issue"}],"temperature":0.2,"top_p":1.0,'
+        b'"max_tokens":1024}'
+    )
+    assert outcome.request_id == (
+        "mc-0db94ff5788843642b640d5cbbffa0c2532ff8e04b9f3d9af2053385d4b09b62"
+    )
+    assert outcome.error_code == "provider_http_400"
+    assert outcome.reason == (
+        "provider rejected the model call; response body: "
+        '{"error":{"message":"invalid tool-call history"}}'
+    )
+    with client.store.connection() as connection:
+        attempt = connection.execute(
+            "SELECT pool, model_pinned, state FROM call_attempt WHERE request_id = ?",
+            (outcome.request_id,),
+        ).fetchone()
+        receipt = connection.execute(
+            "SELECT action FROM side_effect_receipt WHERE idempotency_key = ?",
+            (f"{outcome.request_id}:1",),
+        ).fetchone()
+
+    assert tuple(attempt) == ("groq", MODEL, "refused")
+    assert receipt["action"] == "groq.chat_completion"
+
+def test_toml_pool_registry_selects_allowlisted_free_model(monkeypatch, tmp_path):
+    config = tmp_path / "model-pools.toml"
+    config.write_text(
+        "[pools.openrouter]\n"
+        'base_url = "https://openrouter.ai/api/v1"\n'
+        'key_env = "OPENROUTER_API_KEY"\n'
+        'allowed_models = ["meta/muse-ember-1.1:free"]\n'
+        'adapter = "openrouter"\n'
+        "extra_fields = { provider = { allow_fallbacks = false } }\n"
+        "\n[pools.openrouter.limits]\n"
+        "rpm = 20\n"
+    )
+    monkeypatch.setenv("MODEL_POOLS_FILE", str(config))
+    monkeypatch.setenv(
+        "MODELS_FREE_HOSTS", "https://api.groq.com,https://openrouter.ai"
+    )
+    monkeypatch.setenv("TRIAGER_POOL", "openrouter")
+    monkeypatch.setenv("TRIAGER_MODEL", "meta/muse-ember-1.1:free")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-test-key")
+
+    settings = Settings.from_env()
+    authority = settings.validate_model_config()
+    selected = authority.pin_for("triager")
+    pool = authority.pool_for(selected)
+
+    assert selected.pool == "openrouter"
+    assert selected.model == "meta/muse-ember-1.1:free"
+    assert pool.key_env == "OPENROUTER_API_KEY"
+    assert pool.rpm == 20
+    assert pool.extra_fields == {"provider": {"allow_fallbacks": False}}
+    assert authority.key_for(pool) == "openrouter-test-key"
+    assert "openrouter-test-key" not in repr(settings)
+
+def test_model_client_routes_pool_key_body_and_ledger_without_failover(
+    monkeypatch, tmp_path
+):
+    config = tmp_path / "model-pools.toml"
+    config.write_text(
+        "[pools.openrouter]\n"
+        'base_url = "https://openrouter.ai/api/v1"\n'
+        'key_env = "OPENROUTER_API_KEY"\n'
+        'allowed_models = ["meta/muse-ember-1.1:free"]\n'
+        'adapter = "openrouter"\n'
+        "extra_fields = { provider = { allow_fallbacks = false } }\n"
+    )
+    monkeypatch.setenv("MODEL_POOLS_FILE", str(config))
+    monkeypatch.setenv(
+        "MODELS_FREE_HOSTS", "https://api.groq.com,https://openrouter.ai"
+    )
+    monkeypatch.setenv("TRIAGER_POOL", "openrouter")
+    monkeypatch.setenv("TRIAGER_MODEL", "meta/muse-ember-1.1:free")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-test-key")
+    sent = []
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "model": "meta/muse-ember-1.1:free",
+                "choices": [{"message": {"content": "Fixture completion"}}],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 3},
+            },
+        )
+
+    client, _ = make_client(tmp_path, provider)
+    outcome = client.call(model_request())
+
+    assert outcome.outcome == "completed"
+    assert outcome.provider == "openrouter"
+    assert sent[0].url == "https://openrouter.ai/api/v1/chat/completions"
+    assert sent[0].headers["authorization"] == "Bearer openrouter-test-key"
+    assert json.loads(sent[0].content)["provider"] == {"allow_fallbacks": False}
+    assert outcome.request_id != (
+        "mc-0db94ff5788843642b640d5cbbffa0c2532ff8e04b9f3d9af2053385d4b09b62"
+    )
+    with client.store.connection() as connection:
+        row = connection.execute(
+            "SELECT pool, state FROM call_attempt WHERE request_id = ?",
+            (outcome.request_id,),
+        ).fetchone()
+        receipt = connection.execute(
+            "SELECT action FROM side_effect_receipt WHERE idempotency_key = ?",
+            (f"{outcome.request_id}:1",),
+        ).fetchone()
+    assert tuple(row) == ("openrouter", "completed")
+    assert receipt["action"] == "openrouter.chat_completion"
+
+def test_openrouter_provider_error_redacts_its_configured_key(monkeypatch, tmp_path):
+    config = tmp_path / "model-pools.toml"
+    config.write_text(
+        "[pools.openrouter]\n"
+        'base_url = "https://openrouter.ai/api/v1"\n'
+        'key_env = "OPENROUTER_API_KEY"\n'
+        'allowed_models = ["meta/muse-ember-1.1:free"]\n'
+        'adapter = "openrouter"\n'
+    )
+    monkeypatch.setenv("MODEL_POOLS_FILE", str(config))
+    monkeypatch.setenv(
+        "MODELS_FREE_HOSTS", "https://api.groq.com,https://openrouter.ai"
+    )
+    monkeypatch.setenv("TRIAGER_POOL", "openrouter")
+    monkeypatch.setenv("TRIAGER_MODEL", "meta/muse-ember-1.1:free")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-private-key")
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400,
+            json={"error": {"message": "rejected openrouter-private-key"}},
+        )
+
+    client, _ = make_client(tmp_path, provider)
+    outcome = client.call(model_request())
+
+    assert outcome.error_code == "provider_http_400"
+    assert outcome.reason is not None
+    assert "openrouter-private-key" not in outcome.reason
+    assert "[REDACTED]" in outcome.reason
+
+def test_openrouter_adapter_placeholder_fixtures_are_not_groq_tool_errors():
+    fixture = json.loads(
+        (
+            Path(__file__).with_name("fixtures") / "provider_adapters_placeholder.json"
+        ).read_text()
+    )
+    assert fixture["notice"].startswith("PLACEHOLDER")
+    adapter = adapter_for("openrouter")
+    quota_response = httpx.Response(429, json=fixture["openrouter_quota_exhausted"])
+    rate_response = httpx.Response(429, json=fixture["openrouter_rate_limited"])
+    fixed_now = FIXED_NOW
+
+    quota = adapter.quota(
+        fixture["openrouter_quota_exhausted"], quota_response, fixed_now
+    )
+    retry_after = adapter.retry_after(
+        fixture["openrouter_rate_limited"], rate_response, fixed_now
+    )
+    tool_error = adapter.tool_call_failure(fixture["openrouter_tool_error"], True)
+
+    assert quota == (datetime(2026, 10, 31, tzinfo=UTC), "day_requests", "body")
+    assert retry_after == (None, 5.0)
+    assert tool_error is None
+
+def test_named_pool_locks_do_not_block_each_other(tmp_path):
+    settings = replace(
+        Settings.from_env(), models_sqlite_path=str(tmp_path / "models.sqlite")
+    )
+    store = Store(settings)
+
+    with (
+        store.try_provider_slot("groq") as groq_slot,
+        store.try_provider_slot("openrouter") as other_slot,
+    ):
+        assert groq_slot
+        assert other_slot
+    assert store._provider_lock_path.name == "models.sqlite.provider.lock"
+    assert (tmp_path / "models.sqlite.openrouter.provider.lock").exists()
+
+def test_openrouter_pool_rejects_non_free_model(monkeypatch, tmp_path):
+    config = tmp_path / "model-pools.toml"
+    config.write_text(
+        "[pools.openrouter]\n"
+        'base_url = "https://openrouter.ai/api/v1"\n'
+        'key_env = "OPENROUTER_API_KEY"\n'
+        'allowed_models = ["meta/muse-ember-1.1"]\n'
+    )
+    monkeypatch.setenv("MODEL_POOLS_FILE", str(config))
+    monkeypatch.setenv(
+        "MODELS_FREE_HOSTS", "https://api.groq.com,https://openrouter.ai"
+    )
+    monkeypatch.setenv("TRIAGER_POOL", "openrouter")
+    monkeypatch.setenv("TRIAGER_MODEL", "meta/muse-ember-1.1")
+
+    with pytest.raises(ValueError, match=":free suffix"):
+        Settings.from_env()
+
+def test_legacy_cached_outcome_infers_selected_provider_without_resend(tmp_path):
+    calls = []
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(400, json={"error": {"message": "placeholder refusal"}})
+
+    client, _ = make_client(tmp_path, provider)
+    first = client.call(model_request())
+    with client.store.connection() as connection:
+        stored = connection.execute(
+            "SELECT failure_json FROM call_attempt WHERE request_id = ?",
+            (first.request_id,),
+        ).fetchone()["failure_json"]
+        old_outcome = json.loads(stored)
+        old_outcome.pop("provider", None)
+        connection.execute(
+            "UPDATE call_attempt SET failure_json = ? WHERE request_id = ?",
+            (json.dumps(old_outcome), first.request_id),
+        )
+
+    restarted, _ = make_client(tmp_path, provider)
+    replay = restarted.call(model_request())
+
+    assert replay.provider == "groq"
+    assert replay.request_id == first.request_id
+    assert len(calls) == 1
+
+def test_external_quota_exhaustion_does_not_fail_over(monkeypatch, tmp_path):
+    config = tmp_path / "model-pools.toml"
+    config.write_text(
+        "[pools.openrouter]\n"
+        'base_url = "https://openrouter.ai/api/v1"\n'
+        'key_env = "OPENROUTER_API_KEY"\n'
+        'allowed_models = ["meta/muse-ember-1.1:free"]\n'
+        'adapter = "openrouter"\n'
+    )
+    monkeypatch.setenv("MODEL_POOLS_FILE", str(config))
+    monkeypatch.setenv(
+        "MODELS_FREE_HOSTS", "https://api.groq.com,https://openrouter.ai"
+    )
+    monkeypatch.setenv("TRIAGER_POOL", "openrouter")
+    monkeypatch.setenv("TRIAGER_MODEL", "meta/muse-ember-1.1:free")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-test-key")
+    fixture = json.loads(
+        (
+            Path(__file__).with_name("fixtures") / "provider_adapters_placeholder.json"
+        ).read_text()
+    )
+    calls = []
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(429, json=fixture["openrouter_quota_exhausted"])
+
+    client, _ = make_client(tmp_path, provider)
+    outcome = client.call(model_request())
+
+    assert outcome.outcome == "quota_exhausted"
+    assert outcome.provider == "openrouter"
+    assert outcome.scope == "day_requests"
+    assert len(calls) == 1
+
+def test_external_pool_cannot_reuse_groq_key_environment_name(monkeypatch, tmp_path):
+    config = tmp_path / "model-pools.toml"
+    config.write_text(
+        "[pools.openrouter]\n"
+        'base_url = "https://openrouter.ai/api/v1"\n'
+        'key_env = "GROQ_API_KEY"\n'
+        'allowed_models = ["meta/muse-ember-1.1:free"]\n'
+        'adapter = "openrouter"\n'
+    )
+    monkeypatch.setenv("MODEL_POOLS_FILE", str(config))
+    monkeypatch.setenv(
+        "MODELS_FREE_HOSTS", "https://api.groq.com,https://openrouter.ai"
+    )
+
+    with pytest.raises(ValueError, match="unique to its own pool"):
+        Settings.from_env()
+
+def test_refused_external_request_counts_against_its_pool_quota(monkeypatch, tmp_path):
+    config = tmp_path / "model-pools.toml"
+    config.write_text(
+        "[pools.openrouter]\n"
+        'base_url = "https://openrouter.ai/api/v1"\n'
+        'key_env = "OPENROUTER_API_KEY"\n'
+        'allowed_models = ["meta/muse-ember-1.1:free"]\n'
+        'adapter = "openrouter"\n'
+        "rpd = 1\n"
+    )
+    monkeypatch.setenv("MODEL_POOLS_FILE", str(config))
+    monkeypatch.setenv(
+        "MODELS_FREE_HOSTS", "https://api.groq.com,https://openrouter.ai"
+    )
+    monkeypatch.setenv("TRIAGER_POOL", "openrouter")
+    monkeypatch.setenv("TRIAGER_MODEL", "meta/muse-ember-1.1:free")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-test-key")
+    calls = []
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(400, json={"error": {"message": "placeholder refusal"}})
+
+    client, _ = make_client(tmp_path, provider)
+    first = client.call(model_request(run_id="refused-1"))
+    second = client.call(model_request(run_id="refused-2"))
+
+    assert first.error_code == "provider_http_400"
+    assert second.outcome == "quota_exhausted"
+    assert second.scope == "day_requests"
+    assert len(calls) == 1
+
+def test_external_pool_request_identity_changes_with_extra_fields(
+    monkeypatch, tmp_path
+):
+    config = tmp_path / "model-pools.toml"
+
+    def write_config(allow_fallbacks: bool) -> None:
+        config.write_text(
+            "[pools.openrouter]\n"
+            'base_url = "https://openrouter.ai/api/v1"\n'
+            'key_env = "OPENROUTER_API_KEY"\n'
+            'allowed_models = ["meta/muse-ember-1.1:free"]\n'
+            'adapter = "openrouter"\n'
+            f"extra_fields = {{ provider = {{ allow_fallbacks = {str(allow_fallbacks).lower()} }} }}\n"
+        )
+
+    write_config(False)
+    monkeypatch.setenv("MODEL_POOLS_FILE", str(config))
+    monkeypatch.setenv(
+        "MODELS_FREE_HOSTS", "https://api.groq.com,https://openrouter.ai"
+    )
+    monkeypatch.setenv("TRIAGER_POOL", "openrouter")
+    monkeypatch.setenv("TRIAGER_MODEL", "meta/muse-ember-1.1:free")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-test-key")
+    calls = []
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "model": "meta/muse-ember-1.1:free",
+                "choices": [{"message": {"content": "Fixture completion"}}],
+            },
+        )
+
+    first_client, _ = make_client(tmp_path, provider)
+    first = first_client.call(model_request())
+    write_config(True)
+    second_client, _ = make_client(tmp_path, provider)
+    second = second_client.call(model_request())
+
+    assert first.request_id != second.request_id
+    assert len(calls) == 2
+
+def test_compose_requires_keys_only_for_pools_selected_by_roles(monkeypatch, tmp_path):
+    config = tmp_path / "model-pools.toml"
+    config.write_text(
+        "[pools.openrouter]\n"
+        'base_url = "https://openrouter.ai/api/v1"\n'
+        'key_env = "OPENROUTER_API_KEY"\n'
+        'allowed_models = ["meta/muse-ember-1.1:free"]\n'
+        'adapter = "openrouter"\n'
+    )
+    monkeypatch.setenv("MODEL_POOLS_FILE", str(config))
+    monkeypatch.setenv(
+        "MODELS_FREE_HOSTS", "https://api.groq.com,https://openrouter.ai"
+    )
+    monkeypatch.setenv("MODEL_REQUIRE_POOL_KEYS", "true")
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-test-key")
+    for role in ("TRIAGER", "REPRODUCER", "FIXER", "TESTER"):
+        monkeypatch.setenv(f"{role}_POOL", "openrouter")
+        monkeypatch.setenv(f"{role}_MODEL", "meta/muse-ember-1.1:free")
+
+    settings = Settings.from_env()
+
+    assert settings.validate_model_config().pin_for("triager").pool == "openrouter"
+
+def test_compose_requires_groq_key_when_a_role_uses_groq(monkeypatch):
+    monkeypatch.setenv("MODEL_REQUIRE_POOL_KEYS", "true")
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+
+    with pytest.raises(ValueError, match="TRIAGER_POOL requires a key in GROQ_API_KEY"):
+        Settings.from_env()

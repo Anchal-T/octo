@@ -11,6 +11,9 @@ from .pools import Pin, Pool
 from .store import Store
 
 COUNTED_STATES_SQL = "('reserved', 'completed', 'throttled', 'failed')"
+_EXTERNAL_COUNTED_STATES_SQL = (
+    "('reserved', 'completed', 'throttled', 'failed', 'refused')"
+)
 
 
 @dataclass(frozen=True)
@@ -83,7 +86,9 @@ class Ledger:
                 ordinal = int(previous["retry_ordinal"])
                 if previous["send_phase"] == "unknown":
                     return Reservation(status="outcome_unknown", retry_ordinal=ordinal)
-                return Reservation(status="in_flight", retry_ordinal=ordinal, retry_in=pool_wait)
+                return Reservation(
+                    status="in_flight", retry_ordinal=ordinal, retry_in=pool_wait
+                )
 
             ordinal_row = connection.execute(
                 "SELECT COALESCE(MAX(retry_ordinal), 0) + 1 AS next_ordinal "
@@ -95,7 +100,7 @@ class Ledger:
             other_mode = connection.execute(
                 "SELECT 1 FROM call_attempt "
                 "WHERE pool = ? AND day_window = ? AND budget_mode != ? "
-                f"AND state IN {COUNTED_STATES_SQL} LIMIT 1",
+                f"AND state IN {_counted_states_sql(pool.pool)} LIMIT 1",
                 (pool.pool, day_key, budget_mode),
             ).fetchone()
             if other_mode is not None:
@@ -133,7 +138,7 @@ class Ledger:
                 ),
             )
             for scope, used, addition, limit, reset_local in limits:
-                if used + addition > limit:
+                if limit is not None and used + addition > limit:
                     return Reservation(
                         status="quota_exhausted",
                         retry_ordinal=retry_ordinal,
@@ -214,10 +219,14 @@ class Ledger:
         row = connection.execute(
             "SELECT COUNT(*) AS requests, COALESCE(SUM(COALESCE(tokens_accounted, tokens_est)), 0) AS tokens "
             f"FROM call_attempt WHERE pool = ? AND {window_column} = ? "
-            f"AND state IN {COUNTED_STATES_SQL}",
+            f"AND state IN {_counted_states_sql(pool)}",
             (pool, window_key),
         ).fetchone()
         return int(row["requests"]), int(row["tokens"])
+
+
+def _counted_states_sql(pool: str) -> str:
+    return COUNTED_STATES_SQL if pool == "groq" else _EXTERNAL_COUNTED_STATES_SQL
 
 
 def _iso(value: datetime) -> str:

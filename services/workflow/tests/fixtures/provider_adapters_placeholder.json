@@ -1,0 +1,18 @@
+{
+  "notice": "PLACEHOLDER fixtures for adapter contract tests only; not captured from a live provider and must not be treated as verified OpenRouter behavior.",
+  "openrouter_quota_exhausted": {
+    "error": {"code": "quota_exhausted"},
+    "scope": "day_requests",
+    "retry_at": "2026-10-31T00:00:00Z"
+  },
+  "openrouter_rate_limited": {
+    "error": {"message": "placeholder rate limit response"},
+    "retry_in": 5
+  },
+  "openrouter_tool_error": {
+    "error": {
+      "code": "tool_use_failed",
+      "message": "tool call validation failed: placeholder"
+    }
+  }
+}

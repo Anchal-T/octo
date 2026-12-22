@@ -37,18 +37,21 @@ class Settings:
     sandbox_network: str = "none"
     sandbox_cmd_timeout_s: float = 60
     triager_model: str = TRIAGER.model
+    triager_pool: str = TRIAGER.pool
     triager_max_tokens: int = TRIAGER.max_tokens
     triager_prompt_token_cap: int = TRIAGER.prompt_token_cap
     triager_timeout_s: float = TRIAGER.timeout_s
     triager_expected_generation_s: float = TRIAGER.expected_generation_s
     triager_wait_cap_s: float = 7200
     reproducer_model: str = REPRODUCER.model
+    reproducer_pool: str = REPRODUCER.pool
     reproducer_max_tokens: int = REPRODUCER.max_tokens
     reproducer_prompt_token_cap: int = REPRODUCER.prompt_token_cap
     reproducer_timeout_s: float = REPRODUCER.timeout_s
     reproducer_expected_generation_s: float = REPRODUCER.expected_generation_s
     reproducer_turn_cap: int = 6
     fixer_model: str = FIXER.model
+    fixer_pool: str = FIXER.pool
     fixer_max_tokens: int = FIXER.max_tokens
     fixer_prompt_token_cap: int = FIXER.prompt_token_cap
     fixer_timeout_s: float = FIXER.timeout_s
@@ -56,6 +59,7 @@ class Settings:
     fixer_turn_cap: int = 8
     fixer_max_attempts: int = 2
     tester_model: str = TESTER.model
+    tester_pool: str = TESTER.pool
     tester_max_tokens: int = TESTER.max_tokens
     tester_prompt_token_cap: int = TESTER.prompt_token_cap
     tester_timeout_s: float = TESTER.timeout_s
@@ -63,14 +67,16 @@ class Settings:
     groq_base_url: str = GROQ_DEFAULTS.base_url
     groq_api_key: str = field(default="", repr=False)
     groq_reset_tz: str = GROQ_DEFAULTS.reset_tz
-    groq_rpm: int = GROQ_DEFAULTS.rpm
-    groq_tpm: int = GROQ_DEFAULTS.tpm
-    groq_rpd: int = GROQ_DEFAULTS.rpd
-    groq_tpd: int = GROQ_DEFAULTS.tpd
+    groq_rpm: int = int(GROQ_DEFAULTS.rpm or 0)
+    groq_tpm: int = int(GROQ_DEFAULTS.tpm or 0)
+    groq_rpd: int = int(GROQ_DEFAULTS.rpd or 0)
+    groq_tpd: int = int(GROQ_DEFAULTS.tpd or 0)
     models_free_hosts: tuple[str, ...] = (GROQ_ORIGIN,)
+    model_pools_file: str | None = None
     models_sqlite_path: str = "/var/lib/agent-team/models/models.sqlite"
     models_busy_timeout_ms: int = 5000
     models_budget_mode: str = "p1_estimate"
+    model_require_pool_keys: bool = False
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -115,6 +121,10 @@ class Settings:
             ),
             models_busy_timeout_ms=int(os.getenv("MODELS_BUSY_TIMEOUT_MS", "5000")),
             models_budget_mode=os.getenv("MODELS_BUDGET_MODE", "p1_estimate"),
+            model_require_pool_keys=os.getenv(
+                "MODEL_REQUIRE_POOL_KEYS", "false"
+            ).lower()
+            in {"1", "true", "yes"},
         )
         settings.validate_model_config(strict_all_roles=True)
         return settings
@@ -125,6 +135,13 @@ class Settings:
         if self.models_budget_mode not in {"p1_estimate", "strict"}:
             raise ValueError("MODELS_BUDGET_MODE must be p1_estimate or strict")
         authority = ModelAuthority(self, strict_all_roles=strict_all_roles)
+        if self.model_require_pool_keys:
+            for role in ("triager", "reproducer", "fixer", "tester"):
+                pool = authority.pool_for(authority.pin_for(role))
+                if not authority.key_for(pool).strip():
+                    raise ValueError(
+                        f"{role.upper()}_POOL requires a key in {pool.key_env}"
+                    )
         if self.triager_wait_cap_s <= 0:
             raise ValueError("triager timeout and generation settings are invalid")
         if (
