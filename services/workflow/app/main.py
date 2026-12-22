@@ -1,3 +1,4 @@
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -24,18 +25,20 @@ from agentteam_contracts import (
     ObservationBatch,
     ObservationCollectRequest,
     ObservationReceipt,
+    OperatorRunStatus,
     RunStartAccepted,
     RunStatus,
     RunStatusV2,
     Sampling,
 )
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Path, Query, Request
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from restate.client_types import HttpError as RestateHttpError
 
+from .checkpoints import CheckpointError
 from .failure_reconciliation import reconciler
 from .issue_run_v2 import (
     approve_issue_v2,
@@ -45,6 +48,7 @@ from .issue_run_v2 import (
 )
 from .models import Ledger, ModelClient, Store
 from .models.pools import pin_for
+from .operator_status import inspect_run
 from .plan import (
     build_issue_plan,
     build_issue_plan_v1,
@@ -529,6 +533,25 @@ async def issue_run_v2_status(
         return IssueRunResultV2.model_validate(output)
     except (TypeError, ValueError) as error:
         raise HTTPException(status_code=502, detail="Invalid Restate output") from error
+
+
+@app.get("/v2/issues/{issue_id}/status", response_model=OperatorRunStatus)
+def operator_run_status(
+    issue_id: str = Path(min_length=1, max_length=200),
+    attempt: int = Query(default=1, ge=1, le=99),
+) -> OperatorRunStatus:
+    try:
+        with httpx.Client(timeout=5, trust_env=False) as client:
+            result = inspect_run(client, settings, issue_id, attempt)
+    except (httpx.HTTPError, OSError, sqlite3.Error, CheckpointError) as error:
+        raise HTTPException(
+            status_code=503, detail="Run status evidence is unavailable"
+        ) from error
+    except (ValueError, TypeError, KeyError) as error:
+        raise HTTPException(status_code=502, detail="Invalid run status evidence") from error
+    if result is None:
+        raise HTTPException(status_code=404, detail="Workflow run not found")
+    return result
 
 
 @app.post(

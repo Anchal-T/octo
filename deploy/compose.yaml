@@ -87,6 +87,7 @@ services:
       TESTER_EXPECTED_GENERATION_S:
       SANDBOX_IMAGE: ${SANDBOX_IMAGE:-agentteam-sandbox:py312}
       SANDBOX_REPO_PATH: /repos/sandbox-repo
+      SANDBOX_CHECKPOINT_DIR: /var/lib/agent-team/checkpoints
       SANDBOX_NETWORK: ${SANDBOX_NETWORK:-none}
       SANDBOX_CMD_TIMEOUT_S: ${SANDBOX_CMD_TIMEOUT_S:-60}
       GROQ_BASE_URL:
@@ -102,6 +103,7 @@ services:
       MODELS_BUDGET_MODE: ${MODELS_BUDGET_MODE:-p1_estimate}
     volumes:
       - models-data:/var/lib/agent-team/models
+      - sandbox-checkpoints:/var/lib/agent-team/checkpoints
       - /var/run/docker.sock:/var/run/docker.sock
       - ${SANDBOX_REPO_HOST_PATH:-../repos/sqlparse}:/repos/sandbox-repo:ro
     depends_on:
@@ -177,6 +179,7 @@ volumes:
   xtdb-data:
   restate-data:
   models-data:
+  sandbox-checkpoints:
   github-data:
   memory-repo:
   scip-cache:

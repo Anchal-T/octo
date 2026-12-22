@@ -132,7 +132,9 @@ class Sandbox(Protocol):
     def write_file(
         self, path: str, content: str, *, append: bool, timeout_s: float
     ) -> Observation: ...
-    def git_diff(self, paths: Sequence[str] | None = None) -> str: ...
+    def git_diff(
+        self, paths: Sequence[str] | None = None, *, binary: bool = False
+    ) -> str: ...
     def changed_files(self) -> tuple[str, ...]: ...
     def apply(self, diff: str) -> None: ...
     def restore_to(self, base_diff: str = "") -> None: ...
@@ -304,13 +306,17 @@ class _BaseGitSandbox:
             input_text=_GIT_EXCLUDE_PATTERNS,
         )
 
-    def _stage_intent_to_add(self) -> None:
-        self._run_in_workspace(["git", "add", "-N", "."])
+    def _stage_intent_to_add(self) -> subprocess.CompletedProcess[str]:
+        return self._run_in_workspace(["git", "add", "-N", "."])
 
-    def git_diff(self, paths: Sequence[str] | None = None) -> str:
+    def git_diff(
+        self, paths: Sequence[str] | None = None, *, binary: bool = False
+    ) -> str:
         if paths is not None and not list(paths):
             return ""
-        self._stage_intent_to_add()
+        staged = self._stage_intent_to_add()
+        if binary and staged.returncode != 0:
+            raise RuntimeError("Failed to stage sandbox paths for the checkpoint")
         cmd = [
             "git",
             "-c",
@@ -318,15 +324,18 @@ class _BaseGitSandbox:
             "diff",
             "--no-ext-diff",
             "--no-color",
-            "HEAD",
-            "--",
         ]
+        if binary:
+            cmd.extend(["--binary", "--no-textconv"])
+        cmd.extend(["HEAD", "--"])
         if paths:
             for path in paths:
                 if not is_safe_relative_path(path):
                     raise ValueError(f"unsafe relative path: {path}")
                 cmd.append(path)
         proc = self._run_in_workspace(cmd)
+        if binary and proc.returncode != 0:
+            raise RuntimeError("Failed to capture the sandbox patch")
         return proc.stdout
 
     def changed_files(self) -> tuple[str, ...]:
