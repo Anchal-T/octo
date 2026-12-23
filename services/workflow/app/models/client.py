@@ -306,7 +306,7 @@ class ModelClient:
                 finished = self._now()
                 body = _json_object(response)
                 quota = adapter.quota(body, response, finished)
-                terminal = adapter.terminal_failure(status, body, response)
+                terminal = adapter.terminal_failure(body, response)
             except Exception:  # noqa: BLE001 — settle any failure after reservation.
                 return self._fail_reserved(
                     request,
@@ -348,35 +348,24 @@ class ModelClient:
                 return outcome
 
             if terminal is not None:
-                # A provider-side account block (e.g. no credits) that no wait
-                # clears: fail now instead of throttling. The attempt is settled
-                # as `throttled`, like a quota stop, so it is counted against the
-                # pool but never replayed as this request's stored result; once
-                # the account is fixed, the next call reaches the provider again.
-                outcome = self._result(
-                    "failed",
+                # A provider block that no wait clears (e.g. no credits): fail
+                # now instead of throttling. The `blocked` attempt is counted
+                # against the pool like a throttle but never replayed, so once
+                # the account is fixed the next call reaches the provider again.
+                return self._fail_reserved(
                     request,
                     request_id,
                     pin,
-                    retry_count=retry_count,
-                    started=overall_started,
-                    finished=finished,
-                    http_status=status,
-                    error_code=terminal[0],
-                    reason=terminal[1],
-                )
-                self._finish(
-                    outcome,
+                    retry_count,
                     ordinal,
-                    "throttled",
-                    role=request.role,
-                    decision="failed",
-                    started=started,
-                    finished=finished,
+                    overall_started,
+                    started,
+                    error_code=terminal.error_code,
+                    reason=terminal.reason,
                     http_status=status,
-                    error_code=outcome.error_code,
+                    state="blocked",
+                    decision="blocked",
                 )
-                return outcome
 
             if status in (429, 503):
                 retry_after_raw, retry_after = adapter.retry_after(
@@ -744,6 +733,8 @@ class ModelClient:
         error_code: str,
         reason: str,
         http_status: int | None = None,
+        state: str = "failed",
+        decision: str | None = None,
     ) -> ModelOutcome:
         finished = self._now()
         outcome = self._result(
@@ -758,16 +749,18 @@ class ModelClient:
             error_code=error_code,
             reason=reason,
         )
-        self._finish(
-            outcome,
-            retry_ordinal,
-            "failed",
-            role=request.role,
-            decision=(
+        if decision is None:
+            decision = (
                 "outcome_unknown"
                 if error_code == "provider_outcome_unknown"
                 else "failed"
-            ),
+            )
+        self._finish(
+            outcome,
+            retry_ordinal,
+            state,
+            role=request.role,
+            decision=decision,
             started=attempt_started,
             finished=finished,
             http_status=http_status,
