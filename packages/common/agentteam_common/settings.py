@@ -71,7 +71,7 @@ class Settings:
     groq_tpm: int = int(GROQ_DEFAULTS.tpm or 0)
     groq_rpd: int = int(GROQ_DEFAULTS.rpd or 0)
     groq_tpd: int = int(GROQ_DEFAULTS.tpd or 0)
-    models_free_hosts: tuple[str, ...] = (GROQ_ORIGIN,)
+    models_allowed_hosts: tuple[str, ...] = (GROQ_ORIGIN,)
     model_pools_file: str | None = None
     models_sqlite_path: str = "/var/lib/agent-team/models/models.sqlite"
     models_busy_timeout_ms: int = 5000

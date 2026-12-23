@@ -4,70 +4,21 @@ All hosts, keys and model replies below are test values (example data).
 """
 
 import json
-from dataclasses import replace
-from datetime import UTC, datetime
 
 import httpx
 import pytest
 from agentteam_common import Settings
-from agentteam_contracts import ModelCallRequest, Sampling
 
-from services.workflow.app.models.client import ModelClient
-from services.workflow.app.models.ledger import Ledger
-from services.workflow.app.models.store import Store
-
-FIXED_NOW = datetime(2026, 10, 30, 12, tzinfo=UTC)
-# Test value: an example Neon AI Gateway host, not a real endpoint.
-NEON_ORIGIN = "https://example-api.ai.c-2.us-east-2.aws.neon.tech"
-NEON_TEST_KEY = "neon-test-key"  # test value, not a real credential
-HELIUM = "gemini-helium"
-DEEPSEEK = "deepseek-v4-1-flash-1017"
-POOL_HEADER = (
-    "[pools.neon]\n"
-    f'base_url = "{NEON_ORIGIN}/v1"\n'
-    'key_env = "NEON_AI_GATEWAY_TOKEN"\n'
-    f'allowed_models = ["{DEEPSEEK}", "{HELIUM}"]\n'
+from services.workflow.tests.neon_pool import (
+    DEEPSEEK,
+    HELIUM,
+    NEON_ORIGIN,
+    neon_pool_toml,
+    use_neon_pool,
 )
+from services.workflow.tests.test_models_client import make_client, model_request
+
 OMIT_TEMPERATURE = f'\n[pools.neon.omit_sampling]\n"{HELIUM}" = ["temperature"]\n'
-
-
-def model_request(run_id="run-1", content="Example issue"):
-    return ModelCallRequest(
-        run_id=run_id,
-        step="triage",
-        role="triager",
-        messages=[{"role": "user", "content": content}],
-        sampling=Sampling(),
-        taint=2,
-        source="github_issue",
-    )
-
-
-def make_client(tmp_path, provider):
-    settings = replace(
-        Settings.from_env(), models_sqlite_path=str(tmp_path / "models.sqlite")
-    )
-    store = Store(settings)
-    return ModelClient(
-        settings=settings,
-        ledger=Ledger(settings, store),
-        store=store,
-        http=httpx.Client(transport=httpx.MockTransport(provider)),
-        now=lambda: FIXED_NOW,
-        monotonic=lambda: 0,
-        sleep=lambda _: None,
-    )
-
-
-def use_neon_pool(monkeypatch, tmp_path, toml, model):
-    tmp_path.mkdir(exist_ok=True)
-    config = tmp_path / "model-pools.toml"
-    config.write_text(toml)
-    monkeypatch.setenv("MODEL_POOLS_FILE", str(config))
-    monkeypatch.setenv("MODELS_FREE_HOSTS", f"https://api.groq.com,{NEON_ORIGIN}")
-    monkeypatch.setenv("TRIAGER_POOL", "neon")
-    monkeypatch.setenv("TRIAGER_MODEL", model)
-    monkeypatch.setenv("NEON_AI_GATEWAY_TOKEN", NEON_TEST_KEY)
 
 
 def call_neon(monkeypatch, tmp_path, toml, model):
@@ -75,7 +26,7 @@ def call_neon(monkeypatch, tmp_path, toml, model):
 
     Returns the outcome, the raw request body bytes, and the stored sampling.
     """
-    use_neon_pool(monkeypatch, tmp_path, toml, model)
+    use_neon_pool(monkeypatch, tmp_path, model=model, toml=toml)
     sent = []
 
     def provider(request: httpx.Request) -> httpx.Response:
@@ -89,7 +40,7 @@ def call_neon(monkeypatch, tmp_path, toml, model):
             },
         )
 
-    client = make_client(tmp_path, provider)
+    client, _ = make_client(tmp_path, provider)
     outcome = client.call(model_request())
     with client.store.connection() as connection:
         row = connection.execute(
@@ -106,7 +57,7 @@ def test_omitted_temperature_is_left_out_of_body_ledger_and_identity(
     monkeypatch, tmp_path
 ):
     outcome, content, stored = call_neon(
-        monkeypatch, tmp_path / "omit", POOL_HEADER + OMIT_TEMPERATURE, HELIUM
+        monkeypatch, tmp_path / "omit", neon_pool_toml(extra=OMIT_TEMPERATURE), HELIUM
     )
     body = json.loads(content)
 
@@ -121,7 +72,7 @@ def test_omitted_temperature_is_left_out_of_body_ledger_and_identity(
     # different request identity, so a cached helium reply is never reused
     # for a body that differs from what was actually sent.
     unomitted, unomitted_content, _ = call_neon(
-        monkeypatch, tmp_path / "plain", POOL_HEADER, HELIUM
+        monkeypatch, tmp_path / "plain", neon_pool_toml(), HELIUM
     )
     assert json.loads(unomitted_content)["temperature"] == 0.2
     assert unomitted.request_id != outcome.request_id
@@ -129,10 +80,13 @@ def test_omitted_temperature_is_left_out_of_body_ledger_and_identity(
 
 def test_other_model_in_same_pool_keeps_temperature_and_identity(monkeypatch, tmp_path):
     outcome, content, stored = call_neon(
-        monkeypatch, tmp_path / "omit", POOL_HEADER + OMIT_TEMPERATURE, DEEPSEEK
+        monkeypatch,
+        tmp_path / "omit",
+        neon_pool_toml(extra=OMIT_TEMPERATURE),
+        DEEPSEEK,
     )
     baseline, baseline_content, baseline_stored = call_neon(
-        monkeypatch, tmp_path / "plain", POOL_HEADER, DEEPSEEK
+        monkeypatch, tmp_path / "plain", neon_pool_toml(), DEEPSEEK
     )
 
     assert json.loads(content)["temperature"] == 0.2
@@ -144,7 +98,9 @@ def test_other_model_in_same_pool_keeps_temperature_and_identity(monkeypatch, tm
 
 
 def test_settings_expose_omit_sampling_per_model(monkeypatch, tmp_path):
-    use_neon_pool(monkeypatch, tmp_path, POOL_HEADER + OMIT_TEMPERATURE, HELIUM)
+    use_neon_pool(
+        monkeypatch, tmp_path, model=HELIUM, toml=neon_pool_toml(extra=OMIT_TEMPERATURE)
+    )
 
     authority = Settings.from_env().validate_model_config()
     pool = authority.pool_for(authority.pin_for("triager"))
@@ -181,7 +137,21 @@ def test_settings_expose_omit_sampling_per_model(monkeypatch, tmp_path):
     ],
 )
 def test_invalid_omit_sampling_is_rejected(monkeypatch, tmp_path, omit_table, message):
-    use_neon_pool(monkeypatch, tmp_path, POOL_HEADER + omit_table, HELIUM)
+    use_neon_pool(
+        monkeypatch, tmp_path, model=HELIUM, toml=neon_pool_toml(extra=omit_table)
+    )
 
     with pytest.raises((TypeError, ValueError), match=message):
+        Settings.from_env()
+
+
+def test_invalid_omit_sampling_message_lists_fields_from_sampling_contract(
+    monkeypatch, tmp_path
+):
+    omit_table = f'\n[pools.neon.omit_sampling]\n"{HELIUM}" = ["max_tokens"]\n'
+    use_neon_pool(
+        monkeypatch, tmp_path, model=HELIUM, toml=neon_pool_toml(extra=omit_table)
+    )
+
+    with pytest.raises(ValueError, match="drawn from seed, temperature, top_p$"):
         Settings.from_env()
