@@ -602,4 +602,12 @@ def write_scoped_lesson(request: RuntimeLessonWrite) -> RuntimeLessonRecord:
 
 @app.post(LESSON_QUERY_PATH, response_model=RuntimeLessonQueryResult)
 def query_scoped_lessons(request: RuntimeLessonQuery) -> RuntimeLessonQueryResult:
-    return _run_scoped(lambda: _catalog().query_lessons(request))
+    ancestors: list[str] = []
+    try:
+        dag = store.get_dag()
+        if request.commit in dag.commits:
+            ancestors = sorted(dag.ancestors(request.commit))
+    except Exception as error:
+        raise HTTPException(status_code=503, detail="commit DAG unavailable") from error
+    trusted = request.model_copy(update={"ancestors": ancestors})
+    return _run_scoped(lambda: _catalog().query_lessons(trusted))

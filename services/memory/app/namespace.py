@@ -16,6 +16,7 @@ from agentteam_common.atomic_write import (
 )
 from agentteam_common.findings import (
     MAX_NEW_TASKS_PER_APP_PER_DAY,
+    classify_signal,
     fingerprint_signal,
 )
 from agentteam_common.runtime_memory import RuntimeLesson, lesson_visible
@@ -202,6 +203,13 @@ class NamespaceStore:
         )
         if expected != request.fingerprint:
             raise NamespaceError("finding fingerprint mismatch")
+        classification, eligible, _exclusion = classify_signal(request.signal)
+        request = request.model_copy(
+            update={
+                "classification": classification,
+                "admission_eligible": eligible,
+            }
+        )
         occurrence_id = stable_id(
             "occ",
             f"{scope.repo_id}|{scope.app_id}|{request.run_id}|"
@@ -246,6 +254,25 @@ class NamespaceStore:
                     "attempt": 0,
                     "triage": request.triage.model_dump(mode="json"),
                 }
+            if occurrence_id in finding.get("occurrence_ids", []):
+                result = FindingUpsertResult(
+                    occurrence_id=occurrence_id,
+                    finding_id=finding_id,
+                    fingerprint=request.fingerprint,
+                    task_id=finding.get("active_task_id")
+                    if isinstance(finding.get("active_task_id"), str)
+                    else None,
+                    admission="updated" if finding.get("active_task_id") else "excluded",
+                    occurrence_count=int(finding["occurrence_count"]),
+                )
+                occurrence_record = {
+                    **request.model_dump(mode="json"),
+                    "id": occurrence_id,
+                    "result": result.model_dump(mode="json"),
+                }
+                self._write_json(occurrence_path, occurrence_record)
+                os.fsync(directory_fd)
+                return result
             finding["last_seen"] = request.seen_at.isoformat()
             finding["occurrence_count"] = int(finding["occurrence_count"]) + 1
             finding["occurrence_ids"] = [*finding.get("occurrence_ids", []), occurrence_id]

@@ -185,12 +185,16 @@ def supervise_approved_runtime(
             snapshot = _snapshot_container(
                 runner, container_id, snapshot_dir, owned_run_id
             )
+            isolation_blocked = bool(isolation.get("blocked"))
             evidence = CapabilityEvidence(
+                unsupported_reason=None
+                if isolation_blocked
+                else "runtime isolation did not block egress",
                 missing_secrets=missing,
                 auth_wall=request.auth_wall
                 or probe_result.get("status_code") in {401, 403},
                 degraded_externals=request.degraded_externals,
-                probe_ok=bool(probe_result.get("ok")) and not missing,
+                probe_ok=bool(probe_result.get("ok")) and not missing and isolation_blocked,
                 http_status=_status_code(probe_result),
                 checked=("source-build", "internal-network", "probe", "snapshot"),
             )
@@ -400,10 +404,25 @@ def _sidecar_probe(
     runner: CommandRunner, container_id: str, port: int
 ) -> dict[str, object]:
     script = (
-        "import json,urllib.request;"
-        f"r=urllib.request.urlopen('http://127.0.0.1:{port}/', timeout=2);"
-        "print(json.dumps({'ok': 200 <= r.status <= 299, 'status_code': r.status,"
-        " 'body': r.read(200).decode('utf-8','replace')}))"
+        "import json, urllib.error, urllib.request\n"
+        "class _NoRedirect(urllib.request.HTTPRedirectHandler):\n"
+        "    def redirect_request(self, *args, **kwargs):\n"
+        "        return None\n"
+        "opener = urllib.request.build_opener(_NoRedirect)\n"
+        "status = 0\n"
+        "body = ''\n"
+        "ok = False\n"
+        "try:\n"
+        f"    response = opener.open('http://127.0.0.1:{port}/', timeout=2)\n"
+        "    status = response.status\n"
+        "    body = response.read(200).decode('utf-8', 'replace')\n"
+        "    ok = 200 <= status <= 299\n"
+        "except urllib.error.HTTPError as error:\n"
+        "    status = error.code\n"
+        "    body = error.read(200).decode('utf-8', 'replace')\n"
+        "except Exception:\n"
+        "    status = 0\n"
+        "print(json.dumps({'ok': ok, 'status_code': status, 'body': body}))\n"
     )
     last: dict[str, object] = {"ok": False}
     for _ in range(10):
@@ -432,6 +451,8 @@ def _sidecar_probe(
                 except (ValueError, IndexError):
                     payload = None
                 if isinstance(payload, dict) and payload.get("ok"):
+                    return payload
+                if isinstance(payload, dict) and payload.get("status_code"):
                     return payload
                 if isinstance(payload, dict):
                     last = payload

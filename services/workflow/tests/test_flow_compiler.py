@@ -18,6 +18,19 @@ BOOKMARK_FLOW = {
 }
 
 
+def test_protocol_relative_goto_is_rejected():
+    with pytest.raises(FlowCompileError, match="path"):
+        compile_flow(
+            {
+                "id": "escape",
+                "steps": [
+                    {"action": "goto", "path": "//evil.example/login"},
+                    {"action": "expect_text", "selector": "h1", "text": "Bookmarks"},
+                ],
+            }
+        )
+
+
 def test_compile_flow_emits_fixed_script_and_hash():
     compiled = compile_flow(BOOKMARK_FLOW)
     assert compiled["flow_id"] == "add-bookmark"
