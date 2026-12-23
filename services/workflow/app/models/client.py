@@ -1062,6 +1062,17 @@ def _completion_fields(
     if not isinstance(usage, dict):
         return None
     content = message.get("content")
+    if isinstance(content, list):
+        # Some gateways (e.g. Neon AI Gateway for Gemini or reasoning Claude)
+        # return typed blocks; keep only the `text` blocks.
+        if any(not isinstance(block, dict) for block in content):
+            return None
+        text = "".join(
+            block["text"]
+            for block in content
+            if block.get("type") == "text" and isinstance(block.get("text"), str)
+        )
+        content = text or None
     if content is not None and not isinstance(content, str):
         return None
     tool_calls = message.get("tool_calls") or []
