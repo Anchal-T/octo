@@ -10,16 +10,26 @@ from agentteam_common import (
     strip_root_path,
     workflow_key,
 )
+from agentteam_common.findings import (
+    classify_signal,
+    deterministic_triage,
+    fingerprint_signal,
+)
 from agentteam_contracts import (
     ApprovalDecision,
     ApprovalRequest,
     ApprovalResult,
+    FindingIngestRequest,
+    FindingIngestResult,
+    FindingOccurrenceWrite,
+    FindingUpsertResult,
     IssueRunRequest,
     IssueRunRequestV2,
     IssueRunResult,
     IssueRunResultV2,
     LogObservation,
     LogSample,
+    MaintenanceQueue,
     ModelCallRequest,
     ModelOutcome,
     ObservationBatch,
@@ -30,6 +40,9 @@ from agentteam_contracts import (
     RunStatus,
     RunStatusV2,
     Sampling,
+    TaskActionRequest,
+    TaskLaunchResult,
+    TaskResolveResult,
 )
 from fastapi import FastAPI, HTTPException, Path, Query, Request
 from fastapi.exception_handlers import http_exception_handler
@@ -38,6 +51,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from restate.client_types import HttpError as RestateHttpError
 
+from .caretaker import caretaker
 from .checkpoints import CheckpointError
 from .failure_reconciliation import reconciler
 from .issue_run_v2 import (
@@ -69,6 +83,16 @@ app = FastAPI(title="Agent Team Workflow")
 
 COLLECT_PATH = "/v1/apps/observations/collect"
 MEMORY_OBSERVATIONS_PATH = "/v1/apps/observations"
+FINDINGS_INGEST_PATH = "/v1/apps/findings/ingest"
+MEMORY_FINDINGS_PATH = "/v1/apps/findings"
+TASK_QUEUE_PATH = "/v1/apps/tasks/queue"
+TASK_RESOLVE_PATH = "/v1/apps/tasks/resolve"
+TASK_LAUNCH_PATH = "/v1/apps/tasks/launch"
+ISSUE_MIRRORING = False
+_FINDING_ROUTE_PREFIXES = (
+    "/v1/apps/findings",
+    "/v1/apps/tasks",
+)
 
 
 @app.exception_handler(RequestValidationError)
@@ -80,6 +104,13 @@ async def handle_request_validation_error(
         return JSONResponse(
             status_code=422,
             content={"detail": "invalid observation collection request"},
+        )
+    if any(
+        route_path == prefix or route_path.startswith(prefix + "/")
+        for prefix in _FINDING_ROUTE_PREFIXES
+    ):
+        return JSONResponse(
+            status_code=422, content={"detail": "invalid finding request"}
         )
     details = [
         {"loc": item["loc"], "msg": item["msg"], "type": item["type"]}
@@ -125,6 +156,13 @@ def call_model(request: ModelCallRequest) -> ModelOutcome:
 async def post_memory(path: str, payload: dict[str, Any]) -> dict[str, Any]:
     async with httpx.AsyncClient(base_url=settings.memory_url, timeout=10) as client:
         response = await client.post(path, json=payload)
+        response.raise_for_status()
+        return response.json()
+
+
+async def get_memory(path: str, params: dict[str, Any]) -> dict[str, Any]:
+    async with httpx.AsyncClient(base_url=settings.memory_url, timeout=10) as client:
+        response = await client.get(path, params=params)
         response.raise_for_status()
         return response.json()
 
@@ -315,7 +353,9 @@ async def run_issue_v1(
 
 app.mount(
     "/restate/v1",
-    restate.app(services=[issue_run, issue_run_v1, issue_run_v2, reconciler]),
+    restate.app(
+        services=[issue_run, issue_run_v1, issue_run_v2, reconciler, caretaker]
+    ),
 )
 
 
@@ -638,3 +678,96 @@ async def collect_observations(
         raise HTTPException(
             status_code=502, detail="Invalid Memory response"
         ) from error
+
+
+def _memory_http_error(error: Exception, conflict_detail: str) -> HTTPException:
+    if isinstance(error, httpx.HTTPStatusError):
+        if error.response.status_code == 409:
+            return HTTPException(status_code=409, detail=conflict_detail)
+        if error.response.status_code == 503:
+            return HTTPException(status_code=503, detail="Memory is unavailable")
+        if error.response.status_code == 404:
+            return HTTPException(status_code=404, detail="task not found")
+        return HTTPException(status_code=502, detail="Invalid Memory response")
+    if isinstance(error, httpx.HTTPError):
+        return HTTPException(status_code=503, detail="Memory is unavailable")
+    return HTTPException(status_code=502, detail="Invalid Memory response")
+
+
+@app.post(
+    FINDINGS_INGEST_PATH,
+    response_model=FindingIngestResult,
+    status_code=201,
+)
+async def ingest_findings(request: FindingIngestRequest) -> FindingIngestResult:
+    # Fingerprint and classify before any model or GitHub call. Issue mirroring
+    # stays off unless an owner decision turns it on; V7 never writes issues.
+    if ISSUE_MIRRORING:
+        raise HTTPException(
+            status_code=501, detail="issue mirroring is not implemented"
+        )
+    items: list[FindingUpsertResult] = []
+    try:
+        for signal in request.signals:
+            fingerprint = fingerprint_signal(
+                request.scope,
+                signal,
+                environment_digest=request.environment_digest,
+                source_sha=request.source_sha,
+            )
+            classification, eligible, _exclusion = classify_signal(signal)
+            write = FindingOccurrenceWrite(
+                scope=request.scope,
+                source_sha=request.source_sha,
+                manifest_digest=request.manifest_digest,
+                environment_digest=request.environment_digest,
+                run_id=request.run_id,
+                cycle_id=request.cycle_id,
+                producer=request.producer,
+                collection_id=request.collection_id,
+                seen_at=request.seen_at,
+                profile=request.profile,
+                fingerprint=fingerprint,
+                classification=classification,
+                admission_eligible=eligible,
+                triage=deterministic_triage(signal),
+                signal=signal,
+            )
+            raw = await post_memory(
+                MEMORY_FINDINGS_PATH, write.model_dump(mode="json")
+            )
+            items.append(FindingUpsertResult.model_validate(raw))
+        return FindingIngestResult(items=items)
+    except (httpx.HTTPError, TypeError, ValueError) as error:
+        raise _memory_http_error(error, "finding occurrence conflict") from error
+
+
+@app.get(TASK_QUEUE_PATH, response_model=MaintenanceQueue)
+async def read_maintenance_queue(app_id: str, repo_id: int) -> MaintenanceQueue:
+    try:
+        raw = await get_memory(
+            TASK_QUEUE_PATH, {"app_id": app_id, "repo_id": repo_id}
+        )
+        return MaintenanceQueue.model_validate(raw)
+    except (httpx.HTTPError, TypeError, ValueError) as error:
+        raise _memory_http_error(error, "finding occurrence conflict") from error
+
+
+@app.post(TASK_RESOLVE_PATH, response_model=TaskResolveResult)
+async def resolve_maintenance_task(request: TaskActionRequest) -> TaskResolveResult:
+    try:
+        raw = await post_memory(
+            TASK_RESOLVE_PATH, request.model_dump(mode="json")
+        )
+        return TaskResolveResult.model_validate(raw)
+    except (httpx.HTTPError, TypeError, ValueError) as error:
+        raise _memory_http_error(error, "task resolve conflict") from error
+
+
+@app.post(TASK_LAUNCH_PATH, response_model=TaskLaunchResult, status_code=201)
+async def launch_maintenance_task(request: TaskActionRequest) -> TaskLaunchResult:
+    try:
+        raw = await post_memory(TASK_LAUNCH_PATH, request.model_dump(mode="json"))
+        return TaskLaunchResult.model_validate(raw)
+    except (httpx.HTTPError, TypeError, ValueError) as error:
+        raise _memory_http_error(error, "task launch conflict") from error

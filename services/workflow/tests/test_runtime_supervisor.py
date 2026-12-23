@@ -216,6 +216,27 @@ def test_restore_snapshot_rejects_corrupt_or_missing_archive(tmp_path):
         restore_snapshot({"archive": str(archive), "digest": digest})
 
 
+def test_restore_snapshot_fails_closed_when_docker_import_fails(tmp_path):
+    archive = tmp_path / "snap.tar"
+    buffer = BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as tar:
+        info = tarfile.TarInfo("ok.txt")
+        payload = b"ok"
+        info.size = len(payload)
+        tar.addfile(info, BytesIO(payload))
+    archive.write_bytes(buffer.getvalue())
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+
+    def fail_import(command, timeout_s=60.0):
+        return subprocess.CompletedProcess(command, 1, "", "import failed")
+
+    with pytest.raises(RuntimeRunError, match="restore failed"):
+        restore_snapshot(
+            {"archive": str(archive), "digest": digest},
+            docker_runner=fail_import,
+        )
+
+
 def test_restore_snapshot_accepts_matching_digest(tmp_path, capsys):
     archive = tmp_path / "snap.tar"
     buffer = BytesIO()
