@@ -1,0 +1,87 @@
+/* nav section styles. */
+.nav {
+  /* section-local sizes from the approved design */
+  --nav-height: 72px;
+  --nav-inset: 16px;          /* bar content sits 16px inside the rails */
+  --nav-mark: 30px;
+  --nav-word: 1.375rem;       /* 22px wordmark */
+}
+
+.nav__bar {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: var(--space-lg);
+  height: var(--nav-height);
+  padding-inline: var(--nav-inset);
+}
+
+.nav__brand {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+  text-decoration: none;
+  border-radius: var(--radius-sm);
+}
+.nav__mark { width: var(--nav-mark); height: var(--nav-mark); }
+.nav__word { font: 600 var(--nav-word)/1 var(--font-sans); letter-spacing: -0.02em; }
+
+.nav__links ul { display: flex; align-items: center; gap: var(--space-xl); }
+.nav__link {
+  display: inline-block;
+  padding-block: var(--space-2xs);
+  font-size: var(--text-sm);
+  color: var(--muted);
+  text-decoration: none;
+  border-radius: var(--space-2xs);
+}
+.nav__link:hover { color: var(--ink); }
+
+.nav__actions {
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+.nav__signin {
+  padding-block: var(--space-2xs);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--ink);
+  text-decoration: none;
+  white-space: nowrap;
+  border-radius: var(--space-2xs);
+}
+.nav__signin:hover { text-decoration: underline; }
+
+.nav__brand:focus-visible,
+.nav__link:focus-visible,
+.nav__signin:focus-visible,
+.nav__cta:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* Under the hairline: two small bracket labels at the inset edges. */
+.nav__status {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-md);
+  height: 31px;                 /* whole pixels (with the 1px rule: 72 + 1 + 31), so the hero's hairline lands on y 470 */
+  padding: 15px var(--nav-inset) 0;
+  white-space: pre;
+}
+
+/* Narrow screens: the centre links go (the hero and footer carry them);
+   the wordmark, "sign in" and the small button stay. */
+@media (max-width: 860px) {
+  .nav__bar { grid-template-columns: auto 1fr; gap: var(--space-md); }
+  .nav__links { display: none; }
+}
+@media (max-width: 380px) {
+  .nav { --nav-inset: 8px; }
+  .nav__actions { gap: var(--space-sm); }
+}
+@media (max-width: 340px) {
+  .nav { --nav-inset: 0px; --nav-mark: 26px; --nav-word: 1.25rem; }
+  .nav__cta { padding-inline: 10px; }
+}

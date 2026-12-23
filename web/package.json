@@ -1,0 +1,18 @@
+{
+  "name": "octo-website",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "The public site for octo (github.com/Anchal-T/octo), autonomous maintenance for apps people built themselves.",
+  "scripts": {
+    "dev": "vite --port 5173 --strictPort",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --port 4173 --strictPort",
+    "lint:hallmark": "node /home/anchal/.agents/skills/hallmark/scripts/sloplint.mjs index.html src/octo --genre modern-minimal"
+  },
+  "devDependencies": {
+    "puppeteer-core": "^24.4.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0"
+  }
+}

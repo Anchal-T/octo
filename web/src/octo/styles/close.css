@@ -1,0 +1,28 @@
+/* close section styles: the last ask, framed by two tentacle curls. */
+.close {
+  /* At 1440 the section is 520px tall, sec-head included, and the left curl's
+     top-left corner sits 8px in from the page edge and 186px down. The curls are
+     anchored to the page centre so they stay beside the content on wide screens. */
+  --close-height: 520px;
+  --close-art-w: 280px;
+  --close-art-h: 510px;
+  --close-art-top: 182px;
+  --close-art-x: max(calc(50% - 716px), -76px);
+  --close-head: var(--text-close);
+  min-height: var(--close-height);
+}
+
+.close__art { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.close__tentacle { top: var(--close-art-top); left: var(--close-art-x); width: var(--close-art-w); height: var(--close-art-h); }
+.close__tentacle--right { left: auto; right: var(--close-art-x); }
+
+.close__body { padding-block: 104px var(--space-4xl); text-align: center; }
+.close__head { font-size: var(--close-head); max-width: 20ch; }
+.close__sub { max-width: 40em; margin-top: 20px; }
+.close__actions { margin-top: 44px; }
+
+@media (max-width: 1100px) {
+  .close { min-height: 0; }
+  .close__art { display: none; }
+  .close__body { padding-block: var(--section-pad); }
+}

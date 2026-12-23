@@ -1,0 +1,95 @@
+/* safe section: "[ 03 / 05 ]  your app is safe".
+   A violet block (1200 x 520 at desktop, square corners) with the heading, the
+   sub and three outlined pills, framed by two tentacle curls that the block clips.
+   Section-local values live on .safe so tokens.css stays untouched. */
+.safe {
+  --safe-offset: 80px;                 /* label rule to block top */
+  --safe-block-h: 520px;
+  /* 60px at 1440. The shared --text-band clamp gives 57.8px there, so this
+     section keeps its own size until the token is retuned. */
+  --safe-title-size: var(--text-band);
+  --safe-sub-gap: 34px;                /* heading to sub, from the design */
+  --safe-pills-gap: 40px;              /* sub to pills */
+  --safe-on-accent-soft: color-mix(in srgb, var(--accent-ink) 86%, transparent);
+  --safe-pill-line: color-mix(in srgb, var(--accent-ink) 50%, transparent);
+  /* Tentacle art is 280 x 510. At desktop it scales with the block (280px at
+     1200 wide, top-left at 4, 133) and its base runs 123px (24.12% of its height) past the bottom. */
+  --safe-t-w: min(280px, 23.34%);
+  --safe-t-inset: 4px;
+  --safe-t-drop: 0.2412;
+  --safe-reserve: 0px;                 /* room kept under the text for the curls */
+  padding-bottom: var(--section-pad);
+}
+
+/* The label sits in the top 80px; the block starts right under it. */
+.safe .sec-head { height: var(--safe-offset); }
+
+.safe__block {
+  position: relative;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  min-height: var(--safe-block-h);
+  padding: var(--space-4xl) var(--space-lg) calc(var(--space-4xl) + var(--safe-reserve));
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.safe__tentacle {
+  bottom: 0;
+  left: var(--safe-t-inset);
+  width: var(--safe-t-w);
+  height: auto;
+  aspect-ratio: 280 / 510;
+  translate: 0 calc(var(--safe-t-drop) * 100%);
+}
+.safe__tentacle.tentacle--right { left: auto; right: var(--safe-t-inset); }
+
+.safe__body { position: relative; text-align: center; }
+
+.safe__title { font-size: var(--safe-title-size); color: var(--accent-ink); }
+
+/* White at 86% on --accent blends to about #e8e4fe: 4.96:1, passes AA. */
+.safe__sub { margin-top: var(--safe-sub-gap); color: var(--safe-on-accent-soft); }
+.safe__line { display: block; text-wrap: balance; }   /* one sentence per line, balanced when it wraps */
+
+.safe__pills {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: var(--safe-pills-gap);
+}
+.safe__pill {
+  padding: 6px 14px;
+  border: 1px solid var(--safe-pill-line);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  color: var(--accent-ink);
+}
+
+/* Narrower than the desktop layout: the curls no longer fit beside the text, so
+   they shrink, drop lower and sit in a strip kept free under the pills. */
+@media (max-width: 1024px) {
+  .safe {
+    --safe-t-w: 136px;
+    --safe-t-drop: 0.42;
+    /* visible height of the art: width x 510/280 x (1 - drop) */
+    --safe-reserve: calc(var(--safe-t-w) * 1.821 * (1 - var(--safe-t-drop)) - var(--space-2xl));
+  }
+  .safe__block { min-height: 0; padding-top: var(--space-3xl); }
+}
+
+@media (max-width: 600px) {
+  .safe {
+    --safe-offset: var(--space-3xl);
+    --safe-t-w: 104px;
+    --safe-t-inset: 0px;
+  }
+  .safe__block { padding-inline: var(--space-md); padding-top: var(--space-2xl); }
+}
+
+/* At 320 the 36px heading breaks into four lines; one step down keeps it at two. */
+@media (max-width: 360px) {
+  .safe { --safe-title-size: 2rem; }
+}

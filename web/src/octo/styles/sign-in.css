@@ -1,0 +1,54 @@
+/* sign-in page styles. Linked from sign-in/index.html only, after main.css.
+   Sign-in is not open yet (Clerk will own it), so this page is a card that says
+   so and points back home. No form. */
+.signin {
+  --signin-bar: 71px;
+  --signin-card-w: 440px;
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  min-height: 100svh;
+}
+
+/* Top bar: the wordmark, then a full-width hairline with crosshairs at the rails (.sec-head). */
+.signin__bar { position: relative; z-index: 2; }
+.signin__bar-inner { display: flex; align-items: center; height: var(--signin-bar); }
+.signin__brand {
+  display: inline-flex; align-items: center; gap: var(--space-xs);
+  font: 600 1.375rem/1 var(--font-sans); letter-spacing: -0.02em; color: var(--ink); text-decoration: none;
+  border-radius: var(--radius-sm);
+}
+.signin__brand:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
+.signin__brand-mark { width: 30px; height: 30px; }
+
+.signin__main { position: relative; z-index: 2; flex: 1; display: grid; align-items: center; padding-block: var(--space-4xl); }
+
+.signin__card {
+  display: flex; flex-direction: column; align-items: center;
+  width: 100%; max-width: var(--signin-card-w); margin-inline: auto;
+  padding: var(--space-2xl) var(--space-xl) var(--space-xl);
+  text-align: center;
+}
+.signin__card-mark { width: 48px; height: 48px; --eye: var(--card); }
+.signin__head {
+  margin-top: 20px;
+  font-size: clamp(1.75rem, 1vw + 1.3rem, 2rem); font-weight: 500; line-height: 1.1; letter-spacing: var(--tracking-tight);
+}
+.signin__note { max-width: 34ch; margin-top: var(--space-sm); font-size: var(--text-md); line-height: 1.55; color: var(--muted); text-wrap: pretty; }
+.signin__actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--space-sm) var(--space-lg); margin-top: var(--space-xl); }
+.signin__link { font-size: var(--text-md); font-weight: 500; color: var(--accent); border-radius: 2px; }
+.signin__link:hover { color: var(--accent-hover); }
+.signin__link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* One decorative curl in the bottom-right corner, bleeding off the bottom. */
+.signin__art { position: absolute; inset: 0; z-index: 1; overflow: hidden; pointer-events: none; }
+.signin__tentacle { right: 4px; bottom: -150px; width: 222px; height: 403px; }
+
+@media (max-width: 1024px) {
+  .signin__art { display: none; }
+}
+
+@media (max-width: 600px) {
+  .signin__main { padding-block: var(--space-2xl); }
+  .signin__card { padding: var(--space-xl) var(--space-lg) var(--space-lg); }
+}

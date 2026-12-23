@@ -1,0 +1,62 @@
+/* octo design tokens, from the approved Figma page (direction B, "ink").
+   Owned by the integrator. Section files add section-local custom properties
+   in their own file instead of editing this one. */
+:root {
+  color-scheme: light;
+
+  /* colour */
+  --paper: #f5f4f9;          /* page */
+  --card: #fefeff;           /* raised surfaces */
+  --ink: #15131f;            /* text */
+  --muted: #6a6680;          /* secondary text, labels */
+  --rule: #e3e1ec;           /* hairlines, grid */
+  --accent: #5b3cf5;         /* octo violet: one phrase per head, primary buttons, tentacles */
+  --accent-ink: #ffffff;     /* text on accent */
+  --accent-hover: #4a2ee0;
+  --tint: #dcd7f8;           /* tentacle body, chips (16% accent on paper) */
+  --tint-soft: color-mix(in oklab, var(--accent) 7%, var(--card));
+  --live: #13763f;           /* works, saved (AA on card, paper and its 12% pill) */
+  --err: #c0301f;            /* broke, didn't save (AA on card, paper and its 12% pill) */
+  --focus: #5b3cf5;
+
+  /* type */
+  --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --text-hero: clamp(2.75rem, 3.89vw + 1rem, 4.5rem);     /* 72px at 1440 */
+  --text-section: clamp(2.25rem, 2.78vw + 1rem, 3.5rem);  /* 56px at 1440 */
+  --text-close: clamp(2.5rem, 4.17vw + 1rem, 4.75rem);    /* 76px at 1440 */
+  --text-band: clamp(2.25rem, 3.06vw + 1rem, 3.75rem);    /* 60px at 1440 */
+  --text-title: 1.375rem;   /* 22px */
+  --text-lead: 1.125rem;    /* 18px */
+  --text-md: 0.9375rem;     /* 15px */
+  --text-sm: 0.875rem;      /* 14px */
+  --text-xs: 0.8125rem;     /* 13px */
+  --text-2xs: 0.75rem;      /* 12px */
+  --text-label: 0.6875rem;  /* 11px mono labels */
+  --tracking-tight: -0.03em;
+
+  /* space */
+  --space-2xs: 4px; --space-xs: 8px; --space-sm: 12px; --space-md: 16px; --space-lg: 24px;
+  --space-xl: 32px; --space-2xl: 48px; --space-3xl: 64px; --space-4xl: 96px; --space-5xl: 120px;
+
+  /* layout */
+  --container: 1200px;
+  --gutter: 120px;
+  --section-pad: 120px;
+
+  /* surfaces */
+  --radius-sm: 8px; --radius-md: 10px; --radius-lg: 14px; --radius-pill: 999px;
+  --shadow-card: 0 24px 48px -12px rgb(21 19 31 / 0.08);
+  --shadow-soft: 0 16px 32px -12px rgb(21 19 31 / 0.08);
+
+  /* motion */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-micro: 120ms; --dur-short: 220ms; --dur-long: 420ms;
+
+  --z-raised: 10; --z-sticky: 200; --z-nav: 300; --z-toast: 500;
+}
+
+@media (max-width: 1280px) { :root { --gutter: 48px; } }
+@media (max-width: 960px) { :root { --gutter: 24px; --section-pad: 88px; } }
+@media (max-width: 600px) { :root { --gutter: 16px; --section-pad: 64px; } }

@@ -1,0 +1,34 @@
+/* footer section styles: a big wordmark mast, the links, one line about the project. */
+.footer {
+  /* The mast is sized in em off --footer-word, so the mark (106px) and the
+     wordmark (150px) scale down together on small screens. */
+  --footer-word: clamp(5rem, 9vw + 1.5rem, 9.375rem);
+  position: relative;
+  z-index: 1;
+  border-top: 1px solid var(--rule);
+  padding-block: var(--space-3xl) var(--space-2xl);
+}
+
+.footer__mast { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-xl) var(--space-2xl); }
+
+.footer__brand { display: flex; align-items: center; gap: 0.08em; font-size: var(--footer-word); line-height: 1; }
+.footer__mark { width: 0.7067em; height: 0.7067em; --eye: var(--paper); }
+.footer__word { font-weight: 600; letter-spacing: -0.05em; line-height: 0.75; transform: translateY(-0.04em); }
+
+.footer__nav { margin-bottom: var(--space-2xs); }
+.footer__links { display: flex; flex-wrap: wrap; gap: var(--space-sm) var(--space-xl); }
+.footer__links a {
+  display: inline-block; padding-block: var(--space-2xs);
+  font-size: var(--text-md); line-height: 1.4; color: var(--ink); text-decoration: none;
+}
+.footer__links a:hover { text-decoration: underline; }
+.footer__links a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 2px; }
+
+.footer__note { margin-top: 88px; font-size: var(--text-xs); color: var(--muted); text-wrap: pretty; }
+
+@media (max-width: 600px) {
+  .footer { padding-block: var(--space-3xl) var(--space-2xl); }
+  .footer__mast { flex-direction: column; align-items: flex-start; }
+  .footer__nav { margin-bottom: 0; }
+  .footer__note { margin-top: var(--space-2xl); }
+}

@@ -1,0 +1,59 @@
+<section id="fixes" class="fixes" aria-labelledby="fixes-head">
+  <div class="sec-head" aria-hidden="true"><div class="container"><span class="sec-head__label">[ 02 / 05 ]&emsp;&emsp;how it fixes</span></div></div>
+  <div class="container fixes__inner">
+    <h2 id="fixes-head" class="h-section">Every fix is <span class="accent">tested</span><br /> before you see it.</h2>
+    <p class="sub fixes__sub">octo shows you what broke, what it changed, and that it works now. In plain words.</p>
+
+    <figure class="fixes__figure">
+      <div class="fixes__card surface">
+        <div class="fixes__halves">
+          <!-- Sample app screen, a picture (no form controls). Both halves share one layout. -->
+          <div class="fixes__half fixes__half--before" role="group" aria-label="before octo’s fix">
+            <div class="fixes__tag" aria-hidden="true">before</div>
+            <div class="fixes__screen">
+              <div class="fixes__title">New recipe</div>
+              <div class="fixes__field">Lemon pasta</div>
+              <div class="fixes__photo">
+                <svg class="fixes__dash" aria-hidden="true" focusable="false"><rect width="100%" height="100%" rx="7.5" /></svg>
+                <span class="fixes__chip"><span class="fixes__file">lemon-pasta.jpg</span> <span class="fixes__status">didn’t save</span></span>
+              </div>
+              <div class="fixes__actions">
+                <span class="fixes__save">save recipe</span>
+                <span class="fixes__msg">Your photo didn’t save.</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="fixes__half fixes__half--after" role="group" aria-label="after octo’s fix">
+            <div class="fixes__tag" aria-hidden="true">after octo’s fix</div>
+            <div class="fixes__screen">
+              <div class="fixes__title">New recipe</div>
+              <div class="fixes__field">Lemon pasta</div>
+              <div class="fixes__photo">
+                <svg class="fixes__dash" aria-hidden="true" focusable="false"><rect width="100%" height="100%" rx="7.5" /></svg>
+                <span class="fixes__chip"><span class="fixes__file">lemon-pasta.jpg</span> <span class="fixes__status">saved</span></span>
+              </div>
+              <div class="fixes__actions">
+                <span class="fixes__save">save recipe</span>
+                <span class="fixes__msg">Saved, with its photo.</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="fixes__strip">
+          <div class="fixes__note">
+            <svg class="octo-mark" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M12 3C7.6 3 5 6.2 5 10c0 2.4 1 4 2.4 5l-2.2 4.6c-.2.6.4 1 .9.6L8.8 17l.8 3.8c.1.6.9.6 1 0l.7-3.4h1.4l.7 3.4c.1.6.9.6 1 0l.8-3.8 2.7 3.2c.5.4 1.1 0 .9-.6L16.6 15c1.4-1 2.4-2.6 2.4-5 0-3.8-2.6-7-7-7z"/><circle cx="9.6" cy="9.8" r="1.1" style="fill:var(--eye)"/><circle cx="14.4" cy="9.8" r="1.1" style="fill:var(--eye)"/></svg>
+            <p><strong>octo’s note</strong> Your app saved the recipe before the photo finished uploading. Now it waits for the photo.</p>
+          </div>
+          <ul class="fixes__tries">
+            <li class="pill pill--live">try 1 ✓</li>
+            <li class="pill pill--live">try 2 ✓</li>
+            <li class="pill pill--live">try 3 ✓</li>
+          </ul>
+        </div>
+      </div>
+      <figcaption class="caption">Sample app.</figcaption>
+    </figure>
+  </div>
+</section>
