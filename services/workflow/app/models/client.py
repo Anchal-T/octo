@@ -1003,6 +1003,11 @@ def _payload_identity(
 ) -> tuple[str, dict[str, Any], str, int]:
     sampling = request.sampling.model_dump(mode="json", exclude_none=True)
     sampling["max_tokens"] = sampling.get("max_tokens") or pin.max_tokens
+    if pool is not None:
+        # Fields the pinned model rejects are dropped here, so the stored
+        # sampling, the identity hash and the sent body all match.
+        for field_name in pool.omit_sampling.get(pin.model, ()):
+            sampling.pop(field_name, None)
     prompt_payload: dict[str, Any] = {"messages": request.messages}
     if request.tools is not None:
         prompt_payload["tools"] = request.tools
