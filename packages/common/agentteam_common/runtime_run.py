@@ -23,6 +23,7 @@ from .detect_repo import (
 from .manifest import compile_manifest, manifest_digest
 from .manifest_approval import ApprovalStore
 from .runtime_plan import RuntimePlanError, compile_runtime_plan
+from .runtime_state import unfinished_receipts, write_receipt
 
 CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
 HttpProbe = Callable[[str, int], dict[str, object]]
@@ -49,6 +50,7 @@ class RuntimeRunRequest:
     repo_id: int
     digest: str
     approvals: ApprovalStore
+    state_dir: Path | None = None
 
 
 def run_approved_runtime(
@@ -65,6 +67,12 @@ def run_approved_runtime(
     plan, container_port = _approved_plan(request)
     runner = docker_runner or _docker
     probe = http_probe or _http_probe
+    state_dir = request.state_dir or (request.approvals.root / ".runtime")
+    reconcile_owned_runtime(
+        app_id=request.app_id,
+        state_dir=state_dir,
+        docker_runner=runner,
+    )
     owned_run_id = secrets.token_hex(8)
     labels = {
         "agentteam.app_id": request.app_id,
@@ -77,6 +85,17 @@ def run_approved_runtime(
         container=f"agentteam-{owned_run_id}",
         run_id=owned_run_id,
     )
+    receipt = {
+        "schema_version": 1,
+        "app_id": request.app_id,
+        "repo_id": request.repo_id,
+        "manifest_digest": request.digest,
+        "run_id": owned_run_id,
+        "container": names.container,
+        "network": names.network,
+        "status": "starting",
+    }
+    write_receipt(state_dir, receipt)
 
     with tempfile.TemporaryDirectory(prefix="agentteam-runtime-") as raw_tree:
         dockerfile_path, context_dir = _export_build_tree(
@@ -89,6 +108,9 @@ def run_approved_runtime(
             dockerfile=dockerfile_path,
             context=context_dir,
         )
+        receipt["status"] = "running"
+        receipt["image_id"] = image_id
+        write_receipt(state_dir, receipt)
         try:
             return _serve_and_probe(
                 runner,
@@ -101,12 +123,48 @@ def run_approved_runtime(
                 container_port=container_port,
             )
         finally:
-            _cleanup_owned(
-                runner,
-                names.run_id,
-                container=names.container,
-                network=names.network,
-            )
+            receipt["status"] = "stopping"
+            write_receipt(state_dir, receipt)
+            try:
+                _cleanup_owned(
+                    runner,
+                    names.run_id,
+                    container=names.container,
+                    network=names.network,
+                )
+            except RuntimeRunError:
+                receipt["status"] = "cleanup_failed"
+                write_receipt(state_dir, receipt)
+                raise
+            receipt["status"] = "stopped"
+            write_receipt(state_dir, receipt)
+
+
+def reconcile_owned_runtime(
+    *,
+    app_id: str,
+    state_dir: Path,
+    docker_runner: CommandRunner | None = None,
+) -> dict[str, object]:
+    """Remove leftover owned resources from unfinished receipts.
+
+    SIGKILL skips ``finally``, so a later run or an explicit reconcile must
+    find the receipt and delete only that app's labeled leftovers.
+    """
+    runner = docker_runner or _docker
+    cleaned: list[str] = []
+    for receipt in unfinished_receipts(state_dir, app_id):
+        run_id = str(receipt["run_id"])
+        _cleanup_owned(
+            runner,
+            run_id,
+            container=str(receipt.get("container") or f"agentteam-{run_id}"),
+            network=str(receipt.get("network") or f"agentteam-{run_id}"),
+        )
+        receipt["status"] = "reconciled"
+        write_receipt(state_dir, receipt)
+        cleaned.append(run_id)
+    return {"app_id": app_id, "reconciled": cleaned}
 
 
 def _require_approval(request: RuntimeRunRequest) -> None:

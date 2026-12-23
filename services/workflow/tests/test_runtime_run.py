@@ -7,6 +7,7 @@ from agentteam_common.cli import run_cli
 from agentteam_common.detect_repo import detect_repository
 from agentteam_common.manifest import compile_manifest
 from agentteam_common.manifest_approval import ApprovalStore
+from agentteam_common.runtime_state import write_receipt
 
 from services.workflow.tests.test_onboard import _commit
 
@@ -826,3 +827,67 @@ def test_heredoc_body_is_not_treated_as_from_or_expose(tmp_path, capsys):
     )
     assert ["docker", "image", "inspect", "python:3.12"] in docker.commands
     assert ["docker", "image", "inspect", "scratch"] not in docker.commands
+
+
+def test_reconcile_removes_leftover_owned_stack_and_leaves_foreign_app(
+    tmp_path, capsys
+):
+    _repo, approvals, digest, _manifest = _approved_repo(tmp_path)
+    state_dir = approvals.root / ".runtime"
+    write_receipt(
+        state_dir,
+        {
+            "schema_version": 1,
+            "app_id": "demo",
+            "repo_id": 5,
+            "manifest_digest": digest,
+            "run_id": "leftover1",
+            "container": "agentteam-leftover1",
+            "network": "agentteam-leftover1",
+            "status": "running",
+        },
+    )
+
+    class LeftoverDocker(FakeDocker):
+        def _stdout_for(self, command: list[str]) -> str:
+            if command[:3] == ["docker", "ps", "-aq"]:
+                if "label=agentteam.run_id=leftover1" in command:
+                    return "ctr-leftover\n"
+                return ""
+            if command[:3] == ["docker", "network", "ls"]:
+                if "label=agentteam.run_id=leftover1" in command:
+                    return "net-leftover\n"
+                return ""
+            return super()._stdout_for(command)
+
+        def __call__(self, args, timeout_s=60.0):
+            command = list(args)
+            if (
+                command[:3] == ["docker", "rm", "-f"] and "foreign-ctr" in command
+            ) or (
+                command[:3] == ["docker", "network", "rm"] and "foreign-net" in command
+            ):
+                self.foreign_removed = True
+            return super().__call__(args, timeout_s=timeout_s)
+
+    docker = LeftoverDocker()
+    assert (
+        run_cli(
+            [
+                "reconcile-runtime",
+                "--store",
+                str(approvals.root),
+                "--app-id",
+                "demo",
+            ],
+            docker_runner=docker,
+        )
+        == 0
+    )
+    result = json.loads(capsys.readouterr().out)
+    assert result == {"app_id": "demo", "reconciled": ["leftover1"]}
+    assert ["docker", "rm", "-f", "ctr-leftover"] in docker.commands
+    assert ["docker", "network", "rm", "net-leftover"] in docker.commands
+    assert docker.foreign_removed is False
+    receipt = json.loads((state_dir / "demo" / "leftover1.json").read_text())
+    assert receipt["status"] == "reconciled"

@@ -21,7 +21,14 @@ from .runtime_run import (
     HttpProbe,
     RuntimeRunError,
     RuntimeRunRequest,
+    reconcile_owned_runtime,
     run_approved_runtime,
+)
+from .runtime_state import RuntimeStateError
+from .runtime_supervisor import (
+    SuperviseRequest,
+    restore_snapshot,
+    supervise_approved_runtime,
 )
 
 
@@ -104,6 +111,33 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Build, probe, and stop one approved single-Dockerfile app.",
     )
     _add_approved_runtime_args(run_runtime)
+    run_runtime.add_argument("--state-dir", type=Path)
+    reconcile_runtime = sub.add_parser(
+        "reconcile-runtime",
+        help="Remove leftover owned runtime resources after an interrupted run.",
+    )
+    reconcile_runtime.add_argument("--store", type=Path, required=True)
+    reconcile_runtime.add_argument("--app-id", required=True)
+    reconcile_runtime.add_argument("--state-dir", type=Path)
+    supervise = sub.add_parser(
+        "supervise-runtime",
+        help="Build, seed, probe, snapshot, and label one approved app.",
+    )
+    _add_approved_runtime_args(supervise)
+    supervise.add_argument("--state-dir", type=Path)
+    supervise.add_argument("--snapshot-dir", type=Path)
+    supervise.add_argument("--seed-argv", nargs="*", default=[])
+    supervise.add_argument("--restart-limit", type=int, default=3)
+    supervise.add_argument("--require-secret", action="append", default=[])
+    supervise.add_argument("--available-secret", action="append", default=[])
+    supervise.add_argument("--auth-wall", action="store_true")
+    supervise.add_argument("--degraded-external", action="append", default=[])
+    restore = sub.add_parser(
+        "restore-snapshot",
+        help="Verify a runtime snapshot archive before restore.",
+    )
+    restore.add_argument("--archive", type=Path, required=True)
+    restore.add_argument("--digest", required=True)
     status = sub.add_parser("status", help="Read run status, checkpoints and model spend.")
     status.add_argument("issue_id")
     status.add_argument("--attempt", type=int, default=1)
@@ -131,6 +165,14 @@ def run_cli(
         return _run_plan_runtime(args)
     if args.command == "run-runtime":
         return _run_runtime(args, docker_runner=docker_runner, http_probe=http_probe)
+    if args.command == "reconcile-runtime":
+        return _run_reconcile_runtime(args, docker_runner=docker_runner)
+    if args.command == "supervise-runtime":
+        return _run_supervise_runtime(
+            args, docker_runner=docker_runner, http_probe=http_probe
+        )
+    if args.command == "restore-snapshot":
+        return _run_restore_snapshot(args, docker_runner=docker_runner)
     if args.command == "status":
         return _run_status(args, transport)
 
@@ -287,6 +329,7 @@ def _run_runtime(
                 repo_id=args.repo_id,
                 digest=args.digest,
                 approvals=ApprovalStore(args.store),
+                state_dir=args.state_dir,
             ),
             docker_runner=docker_runner,
             http_probe=http_probe,
@@ -299,6 +342,91 @@ def _run_runtime(
             "Runtime run failed: check the checkout, scope, approval store, and Docker.",
             file=sys.stderr,
         )
+        return 1
+    print(json.dumps(result))
+    return 0
+
+
+def _run_reconcile_runtime(args: argparse.Namespace, *, docker_runner=None) -> int:
+    store = ApprovalStore(args.store)
+    state_dir = args.state_dir or (store.root / ".runtime")
+    try:
+        result = reconcile_owned_runtime(
+            app_id=args.app_id,
+            state_dir=state_dir,
+            docker_runner=docker_runner,
+        )
+    except (RuntimeRunError, RuntimeStateError) as error:
+        print(f"Runtime reconcile failed: {error}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError):
+        print(
+            "Runtime reconcile failed: check the approval store and Docker.",
+            file=sys.stderr,
+        )
+        return 1
+    print(json.dumps(result))
+    return 0
+
+
+def _run_supervise_runtime(
+    args: argparse.Namespace,
+    *,
+    docker_runner=None,
+    http_probe: HttpProbe | None = None,
+) -> int:
+    try:
+        result = supervise_approved_runtime(
+            SuperviseRequest(
+                path=Path(args.path),
+                app_id=args.app_id,
+                repo_id=args.repo_id,
+                digest=args.digest,
+                approvals=ApprovalStore(args.store),
+                state_dir=args.state_dir,
+                snapshot_dir=args.snapshot_dir,
+                seed_argv=tuple(args.seed_argv),
+                restart_limit=args.restart_limit,
+                required_secrets=tuple(args.require_secret),
+                available_secrets=tuple(args.available_secret),
+                auth_wall=args.auth_wall,
+                degraded_externals=tuple(args.degraded_external),
+            ),
+            docker_runner=docker_runner,
+            http_probe=http_probe,
+        )
+    except (RuntimePlanError, RuntimeRunError) as error:
+        print(f"Runtime supervise failed: {error}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError):
+        print(
+            "Runtime supervise failed: check the checkout, scope, approval store, and Docker.",
+            file=sys.stderr,
+        )
+        return 1
+    print(json.dumps(result))
+    label = result.get("capability", {})
+    if isinstance(label, dict) and label.get("label") == "ready":
+        return 0
+    if isinstance(label, dict) and label.get("label") in {
+        "degraded-externals",
+        "needs-secret",
+        "auth-wall",
+        "unbuildable",
+        "unsupported",
+    }:
+        return 0
+    return 1
+
+
+def _run_restore_snapshot(args: argparse.Namespace, *, docker_runner=None) -> int:
+    try:
+        result = restore_snapshot(
+            {"archive": str(args.archive), "digest": args.digest},
+            docker_runner=docker_runner,
+        )
+    except RuntimeRunError as error:
+        print(f"Snapshot restore failed: {error}", file=sys.stderr)
         return 1
     print(json.dumps(result))
     return 0
