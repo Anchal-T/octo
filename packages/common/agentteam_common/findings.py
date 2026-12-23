@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from hashlib import sha256
 
@@ -70,21 +71,23 @@ def fingerprint_signal(
 ) -> str:
     # source_sha is occurrence metadata only; recurrence across commits must link.
     del source_sha
-    material = "|".join(
+    material = json.dumps(
         [
-            str(scope.repo_id),
+            scope.repo_id,
             scope.app_id,
             signal.kind,
             normalize_route(signal.route),
             normalize_text(signal.flow_id),
             normalize_text(signal.assertion),
             normalize_text(signal.error_code),
-            "" if signal.status_code is None else str(signal.status_code),
+            signal.status_code,
             normalize_frame(signal.top_frame),
             normalize_frame(signal.stack_signature),
             normalize_text(signal.fixture_id),
             environment_digest,
-        ]
+        ],
+        separators=(",", ":"),
+        ensure_ascii=True,
     )
     return sha256(material.encode()).hexdigest()
 
@@ -93,6 +96,8 @@ def classify_signal(signal: FindingSignal) -> tuple[str, bool, str | None]:
     excluded = _EXCLUDED.get(signal.kind)
     if excluded is not None:
         return excluded, False, excluded
+    if signal.status_code in {401, 403}:
+        return "auth_wall", False, "auth_wall"
     if signal.kind == "assertion" and not signal.reproduced:
         return "app_defect", False, "unreproduced_assertion"
     return "app_defect", True, None

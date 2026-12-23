@@ -133,6 +133,7 @@ def crawl_app(
     allowed_origins = profile.allowed_origins or (profile.origin,)
     if profile.origin not in allowed_origins:
         raise CrawlError("origin is not on the allowlist")
+    _require_loopback_origin(profile.origin)
 
     state = _initial_state(profile)
     if resume and (state_dir / _STATE_NAME).is_file():
@@ -351,6 +352,12 @@ class PlaywrightBrowserDriver:
             )
             return
         self._cdp.send("Fetch.continueRequest", {"requestId": request_id})
+
+
+def _require_loopback_origin(origin: str) -> None:
+    host = (urlparse(origin).hostname or "").lower()
+    if host not in {"127.0.0.1", "localhost", "::1"}:
+        raise CrawlError("crawl origin must be a loopback address")
 
 
 def _canonical_origin(origin: str) -> str:

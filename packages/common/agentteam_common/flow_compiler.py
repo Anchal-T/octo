@@ -91,7 +91,11 @@ def _compile_step(step: object, index: int) -> dict[str, object]:
     compiled: dict[str, object] = {"action": action, "index": index}
     if action == "goto":
         path = step.get("path")
-        if not isinstance(path, str) or _PATH.fullmatch(path) is None:
+        if (
+            not isinstance(path, str)
+            or _PATH.fullmatch(path) is None
+            or path.startswith("//")
+        ):
             raise FlowCompileError(f"step {index} path is invalid")
         compiled["path"] = path
     elif action in {"click", "fill", "expect_text"}:
@@ -113,7 +117,11 @@ def _compile_step(step: object, index: int) -> dict[str, object]:
             compiled["text"] = text
     elif action == "expect_url":
         path = step.get("path")
-        if not isinstance(path, str) or _PATH.fullmatch(path) is None:
+        if (
+            not isinstance(path, str)
+            or _PATH.fullmatch(path) is None
+            or path.startswith("//")
+        ):
             raise FlowCompileError(f"step {index} path is invalid")
         compiled["path"] = path
     elif action == "expect_status":

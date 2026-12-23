@@ -86,6 +86,35 @@ def test_fingerprint_keeps_distinct_assertion_frame_and_status():
     assert len({base, other_assertion, other_frame, other_status}) == 4
 
 
+def test_fingerprint_does_not_collide_when_fields_contain_separators():
+    left = fingerprint_signal(
+        ALPHA,
+        signal(assertion="foo", error_code="bar|baz"),
+        environment_digest=ENV,
+        source_sha="a" * 40,
+    )
+    right = fingerprint_signal(
+        ALPHA,
+        signal(assertion="foo|bar", error_code="baz"),
+        environment_digest=ENV,
+        source_sha="a" * 40,
+    )
+    stack_left = fingerprint_signal(
+        ALPHA,
+        signal(stack_signature="save|handle", fixture_id="seed-v1"),
+        environment_digest=ENV,
+        source_sha="a" * 40,
+    )
+    stack_right = fingerprint_signal(
+        ALPHA,
+        signal(stack_signature="save", fixture_id="handle|seed-v1"),
+        environment_digest=ENV,
+        source_sha="a" * 40,
+    )
+    assert left != right
+    assert stack_left != stack_right
+
+
 def test_fingerprint_is_scoped_to_app_and_repo():
     alpha = fingerprint_signal(
         ALPHA, signal(), environment_digest=ENV, source_sha="a" * 40

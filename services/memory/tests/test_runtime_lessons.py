@@ -1,3 +1,4 @@
+import pytest
 from agentteam_contracts import (
     AppScope,
     RuntimeLessonClose,
@@ -118,10 +119,27 @@ def test_commit_closure_hides_descendant_and_not_unrelated_branch(tmp_path):
     assert store.query_lessons(descendant).lessons == []
     unrelated = RuntimeLessonQuery(
         scope=ALPHA,
-            commit="e" * 40,
+        commit="e" * 40,
         ancestors=["a" * 40],
         blob_hash="blob1",
         branch="other",
         **DIGESTS,
     )
     assert [item.id for item in store.query_lessons(unrelated).lessons] == [record.id]
+
+
+def test_lesson_write_requires_explicit_evidence(tmp_path):
+    store = NamespaceStore(tmp_path)
+    request = RuntimeLessonWrite.model_validate(
+        {
+            "scope": ALPHA,
+            "kind": "incident",
+            "claim": "bookmark create failed",
+            "valid_from_commit": "a" * 40,
+            **DIGESTS,
+            "file_path": "bookmarks/views.py",
+            "blob_hash": "blob1",
+        }
+    )
+    with pytest.raises(NamespaceError, match="evidence"):
+        store.write_lesson(request)

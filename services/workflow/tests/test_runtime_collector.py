@@ -130,6 +130,14 @@ def test_redact_runtime_text_strips_synthetic_secret_and_auth_header():
     assert SECRET_MARKER not in redacted
     assert "Authorization" not in redacted
     assert "ready" in redacted
+    leaked = redact_runtime_text(
+        '  Authorization: Basic abc\nCookie: session=hunter2\n'
+        '{"password": "hunter2"}\nSECRET_KEY=abcd\n'
+        "https://user:pass@example.test/x\n"
+    )
+    assert "hunter2" not in leaked
+    assert "abcd" not in leaked
+    assert "user:pass" not in leaked
 
 
 def test_route_failure_yields_structured_http_evidence(tmp_path):

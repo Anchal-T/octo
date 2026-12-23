@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 from agentteam_contracts import IssueRunRequestV2, TaskRequest
-from agentteam_contracts.tasks import repro_oracle_hash
+from agentteam_contracts.tasks import ProtectedPaths, repro_oracle_hash
 
 from services.workflow.app.checkpoints import SandboxCheckpoints
 from services.workflow.app.sandbox import LocalGitSandbox
@@ -391,6 +391,36 @@ def test_patch_touching_protected_browser_flow_is_rejected(tmp_path):
     )
     result = run_maintenance_task(
         _browser_task(repo, sha),
+        sandbox_factory=_sandbox_factory(repo, tmp_path / "sb"),
+        roles=roles,
+        checkpoint_root=tmp_path / "ckpt",
+    )
+    assert result.verdict != "success"
+    assert result.failure_reason == "protected_path"
+
+
+def test_pytest_oracle_snapshot_ignores_timing_noise():
+    from services.workflow.app.task_engine import _stable_pytest_output
+
+    first = "F\n1 failed in 0.01s\n"
+    second = "F\n1 failed in 0.27s\n"
+    assert _stable_pytest_output(first) == _stable_pytest_output(second)
+
+
+def test_undeclared_repro_file_is_protected_by_default(tmp_path):
+    repo = tmp_path / "repo"
+    sha = _init_pytest_repo(repo)
+    task = _pytest_task(sha).model_copy(
+        update={
+            "repro": _pytest_task(sha).repro.model_copy(update={"protected_paths": []}),
+            "protected": ProtectedPaths(),
+        }
+    )
+    task = task.model_copy(update={"oracle_hash": repro_oracle_hash(task.repro)})
+    roles = _pytest_roles()
+    roles.fix_writes["tests/test_repro.py"] = "def test_zero_divisor_returns_none():\n    assert True\n"
+    result = run_maintenance_task(
+        task,
         sandbox_factory=_sandbox_factory(repo, tmp_path / "sb"),
         roles=roles,
         checkpoint_root=tmp_path / "ckpt",

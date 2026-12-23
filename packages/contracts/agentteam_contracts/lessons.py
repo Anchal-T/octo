@@ -33,7 +33,7 @@ class RuntimeLessonWrite(_LessonModel):
     flow_digest: _Digest
     file_path: str = Field(min_length=1, max_length=300)
     blob_hash: _Safe
-    evidence_passed: bool = True
+    evidence_passed: bool = False
 
 
 class RuntimeLessonRecord(RuntimeLessonWrite):
