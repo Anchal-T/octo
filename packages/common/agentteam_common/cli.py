@@ -31,6 +31,7 @@ from .runtime_run import (
     reconcile_owned_runtime,
     run_approved_runtime,
 )
+from .runtime_stack import StackPlanError, supervise_stack
 from .runtime_state import RuntimeStateError
 from .runtime_supervisor import (
     SuperviseRequest,
@@ -139,6 +140,11 @@ def _build_parser() -> argparse.ArgumentParser:
     supervise.add_argument("--available-secret", action="append", default=[])
     supervise.add_argument("--auth-wall", action="store_true")
     supervise.add_argument("--degraded-external", action="append", default=[])
+    stack = sub.add_parser(
+        "supervise-stack",
+        help="Build a source recipe, optional database sidecar, probe, and stop.",
+    )
+    _add_approved_runtime_args(stack)
     restore = sub.add_parser(
         "restore-snapshot",
         help="Verify a runtime snapshot archive before restore.",
@@ -198,6 +204,10 @@ def run_cli(
         return _run_runtime(args, docker_runner=docker_runner, http_probe=http_probe)
     if args.command == "reconcile-runtime":
         return _run_reconcile_runtime(args, docker_runner=docker_runner)
+    if args.command == "supervise-stack":
+        return _run_supervise_stack(
+            args, docker_runner=docker_runner, http_probe=http_probe
+        )
     if args.command == "supervise-runtime":
         return _run_supervise_runtime(
             args, docker_runner=docker_runner, http_probe=http_probe
@@ -401,6 +411,35 @@ def _run_reconcile_runtime(args: argparse.Namespace, *, docker_runner=None) -> i
     except (OSError, ValueError):
         print(
             "Runtime reconcile failed: check the approval store and Docker.",
+            file=sys.stderr,
+        )
+        return 1
+    print(json.dumps(result))
+    return 0
+
+
+def _run_supervise_stack(
+    args: argparse.Namespace,
+    *,
+    docker_runner=None,
+    http_probe: HttpProbe | None = None,
+) -> int:
+    try:
+        result = supervise_stack(
+            Path(args.path),
+            app_id=args.app_id,
+            repo_id=args.repo_id,
+            digest=args.digest,
+            approvals=ApprovalStore(args.store),
+            docker_runner=docker_runner,
+            http_probe=http_probe,
+        )
+    except (StackPlanError, RuntimePlanError, RuntimeRunError) as error:
+        print(f"Runtime stack failed: {error}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError):
+        print(
+            "Runtime stack failed: check the checkout, scope, approval store, and Docker.",
             file=sys.stderr,
         )
         return 1
