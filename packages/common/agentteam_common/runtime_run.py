@@ -557,12 +557,11 @@ def _remove_owned(runner: CommandRunner, command: list[str]) -> None:
 
 
 def _already_gone(detail: str) -> bool:
-    lowered = detail.lower()
-    if "no such container" in lowered or "no such network" in lowered:
-        return True
-    return bool(
-        re.search(r"\bnetwork\b.+\bnot found\b", lowered)
-        or re.search(r"\bcontainer\b.+\bnot found\b", lowered)
+    text = detail.lower()
+    return (
+        "no such container" in text
+        or "no such network" in text
+        or re.search(r"\b(container|network)\b.+\bnot found\b", text) is not None
     )
 
 
