@@ -397,6 +397,20 @@ def test_compose_build_to_tracked_dockerfile_is_not_a_compose_conflict(
     validate_manifest(manifest)
 
 
+def test_compose_source_build_with_database_sidecar_is_not_an_ignored_dockerfile(
+    tmp_path: Path,
+):
+    (tmp_path / "Dockerfile").write_text("FROM python:3.12\nEXPOSE 8080\n")
+    (tmp_path / "compose.yaml").write_text(
+        "services:\n  web:\n    build: .\n  db:\n    image: postgres:16\n"
+    )
+    _commit(tmp_path)
+    manifest = _manifest(tmp_path)
+    assert "compose_ignores_source_dockerfile" not in manifest.conflicts
+    assert "image_only_service" in manifest.conflicts
+    validate_manifest(manifest)
+
+
 def test_compose_build_resolves_relative_to_the_compose_file(tmp_path: Path):
     (tmp_path / "app").mkdir()
     (tmp_path / "app" / "Dockerfile.web").write_text("FROM node:20\nEXPOSE 3000\n")

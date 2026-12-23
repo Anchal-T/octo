@@ -117,7 +117,11 @@ def detect_repository(root: str | Path) -> Detection:
     _read_env_examples(repo, detection, tracked)
     _apply_workspaces(detection, package_dirs, workspace_decls)
     _apply_components(detection)
-    if detection.image_only and detection.dockerfiles:
+    if (
+        detection.image_only
+        and detection.dockerfiles
+        and not detection.compose_builds
+    ):
         for compose in detection.compose_files:
             _add(detection.conflicts, "compose_ignores_source_dockerfile", compose)
     detection.compose_files.sort(key=lambda item: item.path)
