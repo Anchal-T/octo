@@ -1095,14 +1095,17 @@ def _completion_fields(
         return None
     content = message.get("content")
     if isinstance(content, list):
-        # Some gateways (e.g. Neon AI Gateway for Gemini or reasoning Claude)
-        # return typed blocks; keep only the `text` blocks.
-        if any(not isinstance(block, dict) for block in content):
+        # OpenAI-compatible gateways may return content as typed blocks. Join
+        # the `text` blocks and ignore other block types; a `text` block whose
+        # `text` is not a string makes the response invalid.
+        if any(
+            not isinstance(block, dict)
+            or (block.get("type") == "text" and not isinstance(block.get("text"), str))
+            for block in content
+        ):
             return None
         text = "".join(
-            block["text"]
-            for block in content
-            if block.get("type") == "text" and isinstance(block.get("text"), str)
+            block["text"] for block in content if block.get("type") == "text"
         )
         content = text or None
     if content is not None and not isinstance(content, str):
