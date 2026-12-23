@@ -1,10 +1,12 @@
 // Shared Clerk loader for octo's pages. Owned by the integrator.
 //
-// Clerk's JavaScript SDK (`@clerk/clerk-js`) plus its UI bundle, loaded from the
-// instance's Frontend API as in Clerk's JavaScript quickstart:
-// https://clerk.com/docs/js-frontend/getting-started/quickstart
-// The SDK is imported dynamically, so pages that never call `loadClerk()` don't
-// ship it, and a missing or broken key degrades to `null` instead of throwing.
+// Clerk's JavaScript SDK and its UI bundle, both loaded with script tags from the
+// instance's Frontend API, as in the `<script>` option of Clerk's JavaScript
+// quickstart: https://clerk.com/docs/js-frontend/getting-started/quickstart
+// The browser build is split into chunks that load on demand, so this is far
+// lighter than bundling the npm package (about 1.6 MB raw). Pages that never
+// call `loadClerk()` load none of it, and a missing or broken key degrades to
+// `null` instead of throwing. `@clerk/clerk-js` is installed for its types only.
 import type { Clerk } from '@clerk/clerk-js';
 import { octoAppearance } from './clerk-theme';
 
@@ -21,6 +23,8 @@ export const ROUTES = {
 declare global {
   interface Window {
     __internal_ClerkUICtor?: unknown;
+    /** Set by clerk.browser.js when its script tag carries data-clerk-publishable-key. */
+    Clerk?: Clerk;
   }
 }
 
@@ -38,15 +42,15 @@ function frontendApi(key: string): string | null {
   }
 }
 
-function loadUiBundle(host: string): Promise<void> {
-  if (window.__internal_ClerkUICtor) return Promise.resolve();
+function loadScript(src: string, attributes: Record<string, string> = {}): Promise<void> {
   return new Promise((resolve, reject) => {
     const script = document.createElement('script');
-    script.src = `https://${host}/npm/@clerk/ui@1/dist/ui.browser.js`;
+    script.src = src;
     script.async = true;
     script.crossOrigin = 'anonymous';
+    for (const [name, value] of Object.entries(attributes)) script.setAttribute(name, value);
     script.onload = () => resolve();
-    script.onerror = () => reject(new Error('Clerk UI bundle failed to load'));
+    script.onerror = () => reject(new Error(`failed to load ${src}`));
     document.head.appendChild(script);
   });
 }
@@ -65,8 +69,14 @@ export function loadClerk(): Promise<Clerk | null> {
     const host = frontendApi(PUBLISHABLE_KEY);
     if (!host) return null;
     try {
-      const [{ Clerk: ClerkCtor }] = await Promise.all([import('@clerk/clerk-js'), loadUiBundle(host)]);
-      const clerk = new ClerkCtor(PUBLISHABLE_KEY);
+      await Promise.all([
+        window.__internal_ClerkUICtor ? Promise.resolve() : loadScript(`https://${host}/npm/@clerk/ui@1/dist/ui.browser.js`),
+        window.Clerk ? Promise.resolve() : loadScript(`https://${host}/npm/@clerk/clerk-js@6/dist/clerk.browser.js`, {
+          'data-clerk-publishable-key': PUBLISHABLE_KEY,
+        }),
+      ]);
+      const clerk = window.Clerk;
+      if (!clerk) throw new Error('clerk.browser.js did not create window.Clerk');
       await clerk.load({
         ui: { ClerkUI: window.__internal_ClerkUICtor },
         appearance: octoAppearance,

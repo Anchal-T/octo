@@ -12,11 +12,9 @@
     "lint:hallmark": "node /home/anchal/.agents/skills/hallmark/scripts/sloplint.mjs index.html src/octo --genre modern-minimal"
   },
   "devDependencies": {
+    "@clerk/clerk-js": "^6.50.6",
     "puppeteer-core": "^24.4.0",
     "typescript": "^5.7.3",
     "vite": "^6.2.0"
-  },
-  "dependencies": {
-    "@clerk/clerk-js": "^6.50.6"
   }
 }
