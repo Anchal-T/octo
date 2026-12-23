@@ -152,6 +152,13 @@ class Sandbox(Protocol):
         verify_repro: bool = False,
         source_package: str | None = None,
     ) -> TestResult: ...
+    def run_argv(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str = ".",
+        timeout_s: float = 60.0,
+    ) -> TestResult: ...
     def read_files(self, paths: Sequence[str]) -> dict[str, str | None]: ...
     def rebuild(self, last_diff: str = "") -> None: ...
     def close(self) -> None: ...
@@ -242,6 +249,7 @@ class _BaseGitSandbox:
         *,
         input_text: str | None = None,
         timeout_s: float | None = 60.0,
+        cwd: str = ".",
     ) -> subprocess.CompletedProcess[str]:
         raise NotImplementedError
 
@@ -459,6 +467,38 @@ class _BaseGitSandbox:
             failure_origin=failure_origin,
         )
 
+    def run_argv(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str = ".",
+        timeout_s: float = 60.0,
+    ) -> TestResult:
+        if not argv:
+            raise ValueError("argv must not be empty")
+        if cwd != "." and not is_safe_relative_path(cwd):
+            raise ValueError("cwd must be '.' or a safe relative path")
+        try:
+            proc = self._run_in_workspace(list(argv), timeout_s=timeout_s, cwd=cwd)
+        except subprocess.TimeoutExpired as timed_out:
+            partial = _timeout_output(timed_out)
+            return TestResult(
+                passed=False,
+                exit_code=124,
+                output_trimmed=trim_output(
+                    f"{partial}\n[command timed out after {timeout_s}s]".strip(),
+                    self.max_output_chars,
+                ),
+            )
+        combined = proc.stdout
+        if proc.stderr:
+            combined = f"{combined}\n{proc.stderr}" if combined else proc.stderr
+        return TestResult(
+            passed=proc.returncode == 0,
+            exit_code=proc.returncode,
+            output_trimmed=trim_output(combined, self.max_output_chars),
+        )
+
     def _classify_repro(
         self, proc: subprocess.CompletedProcess[str], source_package: str | None
     ) -> tuple[str, str, str | None, str | None]:
@@ -592,13 +632,17 @@ class DockerSandbox(_BaseGitSandbox):
         *,
         input_text: str | None = None,
         timeout_s: float | None = 60.0,
+        cwd: str = ".",
     ) -> subprocess.CompletedProcess[str]:
         if self.container_id is None:
             raise SandboxLost("sandbox container is not started")
+        if cwd != "." and not is_safe_relative_path(cwd):
+            raise ValueError("cwd must be '.' or a safe relative path")
+        workdir = "/workspace" if cwd == "." else f"/workspace/{cwd}"
         docker_cmd = ["docker", "exec"]
         if input_text is not None:
             docker_cmd.append("-i")
-        docker_cmd.extend(["-w", "/workspace", self.container_id, *argv])
+        docker_cmd.extend(["-w", workdir, self.container_id, *argv])
         proc = self.runner(
             docker_cmd,
             input_text=input_text,
@@ -661,16 +705,20 @@ class LocalGitSandbox(_BaseGitSandbox):
         *,
         input_text: str | None = None,
         timeout_s: float | None = 60.0,
+        cwd: str = ".",
     ) -> subprocess.CompletedProcess[str]:
         if self.workspace is None or not self.workspace.exists():
             raise SandboxLost("local sandbox workspace is missing")
+        if cwd != "." and not is_safe_relative_path(cwd):
+            raise ValueError("cwd must be '.' or a safe relative path")
+        workdir = self.workspace if cwd == "." else self.workspace / cwd
         env = {
             **os.environ,
             "PYTHONPATH": str(self.workspace),
         }
         return subprocess.run(
             list(argv),
-            cwd=self.workspace,
+            cwd=workdir,
             env=env,
             input=input_text,
             capture_output=True,
