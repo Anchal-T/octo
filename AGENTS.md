@@ -151,6 +151,15 @@ Some notes predate these. These win:
   its initial reset timezone is UTC and has not been verified. Supply
   `GROQ_API_KEY` only when a role uses Groq, and expose other pool keys through
   `MODEL_POOLS_ENV_FILE` or the service environment.
+- **Neon AI Gateway (2026-12-23):** Anchal approved using paid Neon AI Gateway
+  credits through an external `neon` pool (example:
+  `deploy/model-pools.neon.example.toml`; key in `NEON_AI_GATEWAY_TOKEN`). Roles
+  pin free-priced (cost 0) models only: `deepseek-v4-1-flash-1017` for all four
+  roles, with `gemini-helium` allowlisted as a config switch. Neon can price a
+  free model later and then draws down credits, so check
+  https://neon.com/models.json before eval runs and keep the pool's `tpd` cap.
+  `MODELS_FREE_HOSTS` keeps its name but now means allowed model hosts and
+  includes Neon's gateway host. No automatic pool/model failover still applies.
 - **Commit-DAG validity** has been prototyped: facts carry `valid_from_commit`, a
   `fact_closures` table has one row per closing commit, the ancestor set is
   computed in Python, and merges also diff against their second parent. XTDB
