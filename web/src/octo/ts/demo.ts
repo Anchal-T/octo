@@ -112,6 +112,11 @@ function setup(root: HTMLElement): void {
     root.dataset.step = String(step);
     root.dataset.phase = phase;
   };
+  // CSS transitions and keyframes already under way (typing, the upload bar, tap
+  // rings) are frozen and resumed with the timer, so a pause holds the picture still.
+  const effects = (action: 'pause' | 'play'): void => {
+    for (const a of root.getAnimations({ subtree: true })) a[action]();
+  };
   const instantly = (change: () => void): void => {
     root.dataset.instant = '';
     change();
@@ -142,6 +147,7 @@ function setup(root: HTMLElement): void {
     if (running) return;
     running = true;
     delete root.dataset.paused;
+    effects('play');
     schedule(remaining > 0 ? remaining : index < 0 ? START_DELAY : PHASES[index]?.ms ?? START_DELAY);
     remaining = 0;
   };
@@ -152,6 +158,7 @@ function setup(root: HTMLElement): void {
     window.clearTimeout(timer);
     timer = 0;
     remaining = Math.max(0, dueAt - performance.now());
+    effects('pause');
   };
   const update = (): void => {
     const go = animated && !userPaused && !hoverHold && !focusHold && onScreen && !document.hidden;
@@ -182,6 +189,7 @@ function setup(root: HTMLElement): void {
   const showStill = (step: Step, phase: string, withArm: boolean): void => {
     animated = false;
     stop();
+    effects('play'); // a still picture: let anything frozen settle before it is drawn
     delete root.dataset.paused;
     toggle.hidden = true;
     if (frozen) root.dataset.frozen = String(frozen);
