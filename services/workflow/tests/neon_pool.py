@@ -30,7 +30,7 @@ def use_neon_pool(
     config = tmp_path / "model-pools.toml"
     config.write_text(neon_pool_toml() if toml is None else toml)
     monkeypatch.setenv("MODEL_POOLS_FILE", str(config))
-    monkeypatch.setenv("MODELS_FREE_HOSTS", f"https://api.groq.com,{NEON_ORIGIN}")
+    monkeypatch.setenv("MODELS_ALLOWED_HOSTS", f"https://api.groq.com,{NEON_ORIGIN}")
     monkeypatch.setenv("TRIAGER_POOL", "neon")
     monkeypatch.setenv("TRIAGER_MODEL", model)
     monkeypatch.setenv("NEON_AI_GATEWAY_TOKEN", NEON_TEST_KEY)
