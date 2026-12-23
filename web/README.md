@@ -25,7 +25,7 @@ Accounts use Clerk. Set `VITE_CLERK_PUBLISHABLE_KEY` (a publishable key, safe in
 
 ## Deploy
 
-The site is static and deploys on Vercel from this repo. In the Vercel project, set **Root Directory** to `web`; `web/vercel.json` then pins the Vite build (`npm run build`, output `dist/`) and skips deploys for commits that change nothing under `web/`. The pages are `/`, `/sign-in/`, `/sign-up/` and `/connect/`. Set `VITE_CLERK_PUBLISHABLE_KEY` in the project first (see [The publishable key](#the-publishable-key)).
+The site is static and deploys on Vercel from this repo. In the Vercel project, set **Root Directory** to `web`; `web/vercel.json` then pins the Vite build (`npm run build`, output `dist/`) and skips deploys for commits that change nothing under `web/`. The pages are `/`, `/sign-in/`, `/sign-up/` and `/connect/`. Set `VITE_CLERK_PUBLISHABLE_KEY` in the project first (see the section above).
 
 ## Run locally
 
