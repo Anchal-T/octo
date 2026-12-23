@@ -249,6 +249,11 @@ def _read_compose(
                 detection.ports.append((port, Evidence(path, line, blob)))
 
 
+_HEREDOC_START = re.compile(
+    r"<<(-)?(?:\"([^\"]+)\"|'([^']+)'|([A-Za-z_][A-Za-z0-9_]*))"
+)
+
+
 def logical_dockerfile_instructions(text: str) -> list[tuple[int, str]]:
     """Join Dockerfile continuations the way the BuildKit parser does."""
     escape = _dockerfile_escape(text)
@@ -276,8 +281,27 @@ def logical_dockerfile_instructions(text: str) -> list[tuple[int, str]]:
             continued = _dockerfile_continues(current, escape)
             if continued:
                 current = _trim_dockerfile_continuation(current, escape)
-        instructions.append((start, current.strip()))
+        instruction = current.strip()
+        instructions.append((start, instruction))
+        index = _skip_dockerfile_heredocs(lines, index, instruction)
     return instructions
+
+
+def _skip_dockerfile_heredocs(
+    lines: list[str], index: int, instruction: str
+) -> int:
+    pending = [
+        (match.group(1) == "-", match.group(2) or match.group(3) or match.group(4))
+        for match in _HEREDOC_START.finditer(instruction)
+    ]
+    for strip_tabs, terminator in pending:
+        while index < len(lines):
+            raw = lines[index]
+            index += 1
+            candidate = raw.lstrip("\t") if strip_tabs else raw
+            if candidate.strip() == terminator:
+                break
+    return index
 
 
 def _dockerfile_continues(line: str, escape: str) -> bool:

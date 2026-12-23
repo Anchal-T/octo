@@ -301,6 +301,21 @@ def test_detect_cli_stages_the_pending_revision(tmp_path: Path, capsys):
     )
 
 
+def test_dockerfile_heredoc_body_does_not_create_ports_or_from_evidence(tmp_path: Path):
+    (tmp_path / "Dockerfile").write_text(
+        "FROM python:3.12\n"
+        "COPY <<FILE /tmp/note\n"
+        "EXPOSE 9999\n"
+        "FROM scratch\n"
+        "FILE\n"
+        "EXPOSE 8080\n"
+    )
+    _commit(tmp_path)
+    manifest = _manifest(tmp_path)
+    assert manifest.ports == [8080]
+    assert manifest.conflicts == []
+
+
 def test_unstaged_worktree_edit_does_not_change_detection(tmp_path: Path):
     (tmp_path / "package.json").write_text(json.dumps({"name": "demo"}))
     (tmp_path / "Dockerfile").write_text("FROM node:20\nEXPOSE 8080\n")

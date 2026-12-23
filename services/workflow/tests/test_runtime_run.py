@@ -749,3 +749,80 @@ def test_blank_continuation_and_split_image_token_are_parsed(tmp_path, capsys):
     assert {port for port, _evidence in detect_repository(repo).ports} == {8080, 9090}
     assert run_cli(_run_args(repo, approvals, digest), docker_runner=docker) == 1
     assert "exactly one exposed port" in capsys.readouterr().err
+
+
+def test_cleanup_treats_docker_not_found_as_already_gone(tmp_path, capsys):
+    repo, approvals, digest, _manifest = _approved_repo(tmp_path)
+
+    class GoneAfterLabeledRemoval(FakeDocker):
+        def __init__(self) -> None:
+            super().__init__()
+            self.removed_containers: set[str] = set()
+            self.removed_networks: set[str] = set()
+
+        def __call__(self, args, timeout_s=60.0):
+            command = list(args)
+            if command[:3] == ["docker", "rm", "-f"]:
+                target = command[3]
+                self.commands.append(command)
+                if target in self.removed_containers or target.startswith("agentteam-"):
+                    return subprocess.CompletedProcess(
+                        command,
+                        1,
+                        "",
+                        f"Error response from daemon: No such container: {target}",
+                    )
+                self.removed_containers.add(target)
+                self.removed_containers.add("agentteam-known")
+                return subprocess.CompletedProcess(command, 0, "", "")
+            if command[:3] == ["docker", "network", "rm"]:
+                target = command[3]
+                self.commands.append(command)
+                if target in self.removed_networks or target.startswith("agentteam-"):
+                    name = target if target.startswith("agentteam-") else "agentteam-gone"
+                    return subprocess.CompletedProcess(
+                        command,
+                        1,
+                        "",
+                        f"Error response from daemon: network {name} not found",
+                    )
+                self.removed_networks.add(target)
+                return subprocess.CompletedProcess(command, 0, "", "")
+            return super().__call__(args, timeout_s=timeout_s)
+
+    docker = GoneAfterLabeledRemoval()
+    assert (
+        run_cli(
+            _run_args(repo, approvals, digest),
+            docker_runner=docker,
+            http_probe=lambda host, port: {"ok": True, "status_code": 200},
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["stopped"] is True
+
+
+def test_heredoc_body_is_not_treated_as_from_or_expose(tmp_path, capsys):
+    repo, approvals, digest, _manifest = _approved_repo(
+        tmp_path,
+        dockerfile=(
+            "FROM python:3.12\n"
+            "RUN <<EOF\n"
+            "FROM scratch\n"
+            "EXPOSE 9999\n"
+            "EOF\n"
+            "EXPOSE 8080\n"
+        ),
+    )
+    docker = FakeDocker()
+    assert {port for port, _evidence in detect_repository(repo).ports} == {8080}
+    assert (
+        run_cli(
+            _run_args(repo, approvals, digest),
+            docker_runner=docker,
+            http_probe=lambda host, port: {"ok": True, "status_code": 200},
+        )
+        == 0
+    )
+    assert ["docker", "image", "inspect", "python:3.12"] in docker.commands
+    assert ["docker", "image", "inspect", "scratch"] not in docker.commands
