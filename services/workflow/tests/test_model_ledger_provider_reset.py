@@ -7,12 +7,12 @@ and timestamp here is example test data.
 """
 
 import json
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
 
-from services.workflow.tests.neon_pool import DEEPSEEK, use_neon_pool
+from services.workflow.tests.neon_pool import DEEPSEEK, neon_pool_toml, use_neon_pool
 from services.workflow.tests.test_models_client import (
     FIXED_NOW,
     MODEL,
@@ -28,6 +28,15 @@ NEON_DAILY_SPEND_BODY = {
         "it resets, or raise the limit in the console."
     ),
 }
+# Example usage of a reasoning model: completion_tokens includes the
+# reasoning tokens (OpenAI convention), far above the local reservation.
+LARGE_USAGE = {
+    "prompt_tokens": 1200,
+    "completion_tokens": 4000,
+    "total_tokens": 5200,
+    "completion_tokens_details": {"reasoning_tokens": 3800},
+}
+NEXT_UTC_MIDNIGHT = datetime(2026, 10, 31, tzinfo=UTC)
 
 
 def _completion(model, usage=None):
@@ -257,4 +266,93 @@ def test_ledger_and_throttle_stops_do_not_create_a_provider_block(tmp_path):
     assert refused.scope == "day_requests"
     [log] = _log_rows(client, refused.request_id)
     assert (log["decision"], log["retry_at_source"]) == ("quota_exhausted", "config")
+    assert len(sends) == 2
+
+
+def _attempt_accounting(client, request_id):
+    with client.store.connection() as connection:
+        attempt = connection.execute(
+            "SELECT tokens_est, tokens_accounted, budget_mode FROM call_attempt "
+            "WHERE request_id = ?",
+            (request_id,),
+        ).fetchone()
+        decision = connection.execute(
+            "SELECT decision FROM call_log WHERE request_id = ? ORDER BY seq DESC",
+            (request_id,),
+        ).fetchone()[0]
+    return dict(attempt), decision
+
+
+def test_neon_tpd_counts_reported_usage_in_p1_estimate_mode(monkeypatch, tmp_path):
+    use_neon_pool(monkeypatch, tmp_path, toml=neon_pool_toml(extra="tpd = 5000\n"))
+    sends = []
+
+    def provider(request):
+        sends.append(request)
+        return _completion(DEEPSEEK, LARGE_USAGE)
+
+    client, settings = make_client(tmp_path, provider)
+    assert settings.models_budget_mode == "p1_estimate"
+
+    first = client.call(model_request(run_id="run-large"))
+    assert first.outcome == "completed"
+    attempt, decision = _attempt_accounting(client, first.request_id)
+    assert attempt["budget_mode"] == "p1_estimate"
+    assert attempt["tokens_est"] < 5000
+    assert attempt["tokens_accounted"] == 5200
+    assert decision == "usage_over_reservation"
+
+    refused = client.call(model_request(run_id="run-next"))
+    assert refused.outcome == "quota_exhausted"
+    assert refused.scope == "day_tokens"
+    assert refused.retry_at == NEXT_UTC_MIDNIGHT
+    assert len(sends) == 1
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        None,
+        {"prompt_tokens": 1200},
+        {"prompt_tokens": 1200, "completion_tokens": 4000, "total_tokens": 9999},
+        {"prompt_tokens": 1200, "completion_tokens": None},
+    ],
+    ids=["missing", "no-completion-tokens", "inconsistent-total", "null-completion"],
+)
+def test_neon_incomplete_usage_keeps_the_estimate(monkeypatch, tmp_path, usage):
+    use_neon_pool(monkeypatch, tmp_path, toml=neon_pool_toml(extra="tpd = 5000\n"))
+    sends = []
+
+    def provider(request):
+        sends.append(request)
+        return _completion(DEEPSEEK, usage)
+
+    client, _ = make_client(tmp_path, provider)
+
+    first = client.call(model_request(run_id="run-unknown-usage"))
+    assert first.outcome == "completed"
+    attempt, decision = _attempt_accounting(client, first.request_id)
+    assert attempt["tokens_accounted"] is None
+    assert decision == "completed"
+    assert client.call(model_request(run_id="run-next")).outcome == "completed"
+    assert len(sends) == 2
+
+
+def test_groq_p1_estimate_keeps_estimate_accounting_for_large_usage(tmp_path):
+    sends = []
+
+    def provider(request):
+        sends.append(request)
+        return _completion(MODEL, LARGE_USAGE)
+
+    client, _ = make_client(tmp_path, provider, groq_tpd=5000)
+
+    first = client.call(model_request(run_id="run-large"))
+    assert first.outcome == "completed"
+    attempt, decision = _attempt_accounting(client, first.request_id)
+    assert attempt["budget_mode"] == "p1_estimate"
+    assert attempt["tokens_accounted"] is None
+    assert decision == "completed"
+
+    assert client.call(model_request(run_id="run-next")).outcome == "completed"
     assert len(sends) == 2

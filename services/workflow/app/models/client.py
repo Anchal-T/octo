@@ -621,8 +621,14 @@ class ModelClient:
                 tokens_out=tokens_out,
                 http_status=status,
             )
+            # Strict mode always settles complete reported usage. In the default
+            # mode only external pools do, so their `tpd` cap guards real spend
+            # (reasoning tokens are part of completion_tokens); the built-in
+            # Groq pool keeps its frozen P1 estimate-only accounting.
             token_charge = (
-                _reported_token_charge(body, tokens_in, tokens_out) if strict else None
+                _reported_token_charge(body, tokens_in, tokens_out)
+                if strict or pool.pool != "groq"
+                else None
             )
             decision = (
                 "usage_over_reservation"
