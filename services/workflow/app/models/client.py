@@ -869,8 +869,12 @@ class ModelClient:
         self._record_without_attempt(
             outcome,
             role=request.role,
-            decision="quota_exhausted",
-            retry_at_source="config",
+            decision=(
+                "provider_block"
+                if reservation.retry_at_source == "ledger"
+                else "quota_exhausted"
+            ),
+            retry_at_source=reservation.retry_at_source or "config",
             retry_at=reservation.retry_at,
             scope=reservation.scope,
         )
