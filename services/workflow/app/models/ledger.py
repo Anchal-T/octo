@@ -14,6 +14,10 @@ COUNTED_STATES_SQL = "('reserved', 'completed', 'throttled', 'failed')"
 _EXTERNAL_COUNTED_STATES_SQL = (
     "('reserved', 'completed', 'throttled', 'failed', 'refused')"
 )
+# A quota stop the provider sent with its own reset time ("body" or "header"
+# in `call_log.retry_at_source`). The ledger's own refusals log "config" or
+# "ledger" and never extend a block.
+_PROVIDER_RESET_SOURCES_SQL = "('body', 'header')"
 
 
 @dataclass(frozen=True)
@@ -31,6 +35,9 @@ class Reservation:
     retry_at: datetime | None = None
     scope: str | None = None
     retry_in: float | None = None
+    # Where a quota stop's retry_at came from: "config" (the pool's configured
+    # limits and reset) or "ledger" (a provider reset time recorded earlier).
+    retry_at_source: str | None = None
 
 
 class Ledger:
@@ -96,6 +103,17 @@ class Ledger:
                 (request_id,),
             ).fetchone()
             retry_ordinal = int(ordinal_row["next_ordinal"])
+            block = self._provider_block(connection, pool.pool, now)
+            if block is not None:
+                # The provider already said this pool is out of quota until
+                # its own reset time; sending now would only collect a 429.
+                return Reservation(
+                    status="quota_exhausted",
+                    retry_ordinal=retry_ordinal,
+                    retry_at=block[0],
+                    scope=block[1],
+                    retry_at_source="ledger",
+                )
             budget_mode = self.settings.models_budget_mode
             other_mode = connection.execute(
                 "SELECT 1 FROM call_attempt "
@@ -110,6 +128,7 @@ class Ledger:
                     retry_ordinal=retry_ordinal,
                     retry_at=(day_start + timedelta(days=1)).astimezone(UTC),
                     scope="day_tokens",
+                    retry_at_source="config",
                 )
             minute = self._usage(connection, pool.pool, "minute_window", minute_key)
             day = self._usage(connection, pool.pool, "day_window", day_key)
@@ -144,6 +163,7 @@ class Ledger:
                         retry_ordinal=retry_ordinal,
                         retry_at=reset_local.astimezone(UTC),
                         scope=scope,
+                        retry_at_source="config",
                     )
 
             if pool_wait:
@@ -209,6 +229,34 @@ class Ledger:
                 ),
             )
         return wait_s
+
+    @staticmethod
+    def _provider_block(
+        connection: sqlite3.Connection, pool: str, now: datetime
+    ) -> tuple[datetime, str] | None:
+        """Return the latest provider reset time still ahead of `now` for `pool`.
+
+        Derived from the quota-stop rows the client already logs: the log row
+        carries the provider's `retry_at` and `scope`, and its attempt row
+        (same request id and retry ordinal) carries the pool.
+        """
+        rows = connection.execute(
+            "SELECT log.retry_at, log.scope FROM call_log AS log "
+            "JOIN call_attempt AS attempt ON attempt.request_id = log.request_id "
+            "AND attempt.retry_ordinal = log.retry_ordinal "
+            "WHERE attempt.pool = ? AND log.outcome = 'quota_exhausted' "
+            f"AND log.retry_at_source IN {_PROVIDER_RESET_SOURCES_SQL} "
+            "AND log.retry_at IS NOT NULL AND log.scope IS NOT NULL",
+            (pool,),
+        ).fetchall()
+        # Compare as datetimes: stored ISO strings with and without fractional
+        # seconds do not sort chronologically as text.
+        active = [
+            (retry_at, row["scope"])
+            for row in rows
+            if (retry_at := datetime.fromisoformat(row["retry_at"])) > now
+        ]
+        return max(active, key=lambda block: block[0]) if active else None
 
     @staticmethod
     def _usage(

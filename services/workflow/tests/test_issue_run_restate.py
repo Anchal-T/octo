@@ -127,18 +127,26 @@ def test_restate_replay_and_triager_retry_paths(monkeypatch, tmp_path):
         triager_expected_generation_s=60,
     )
     store = Store(settings)
+    clock = [FIXED_NOW]
     client = ModelClient(
         settings=settings,
         ledger=Ledger(settings, store),
         store=store,
         http=httpx.Client(transport=httpx.MockTransport(provider)),
-        now=lambda: FIXED_NOW,
+        now=lambda: clock[0],
     )
     original_call = client.call
 
     def count_model_call(request):
         outcome = original_call(request)
         model_client_calls.append((request.run_id, request, outcome))
+        if outcome.outcome == "quota_exhausted" and (
+            outcome.retry_at - outcome.decided_at
+            <= timedelta(seconds=settings.triager_wait_cap_s)
+        ):
+            # The workflow sleeps until retry_at, and the ledger refuses the
+            # pool before a provider's retry_at, so the clock moves with it.
+            clock[0] = outcome.retry_at
         return outcome
 
     client.call = count_model_call
@@ -234,11 +242,14 @@ def test_restate_replay_and_triager_retry_paths(monkeypatch, tmp_path):
             assert quota_over_cap.model == MODEL
             assert quota_over_cap.scope == "day_tokens"
             assert quota_over_cap.provider == "groq"
-            assert quota_over_cap.decided_at == FIXED_NOW
-            assert quota_over_cap.started_at == FIXED_NOW
-            assert quota_over_cap.finished_at == FIXED_NOW
+            after_quota_wait = FIXED_NOW + timedelta(seconds=0.01)
+            assert quota_over_cap.decided_at == after_quota_wait
+            assert quota_over_cap.started_at == after_quota_wait
+            assert quota_over_cap.finished_at == after_quota_wait
             assert provider_calls["quota-over-cap-case"] == 1
 
+            # The over-cap stop blocks the Groq pool until its retry_at.
+            clock[0] = quota_over_cap.retry_at
             with pytest.raises(RestateHttpError) as mismatch_error:
                 await invoke(env, "mismatch-case")
             assert mismatch_error.value.status_code == 500
