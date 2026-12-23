@@ -59,6 +59,18 @@ extra_fields = { provider = { allow_fallbacks = false } }
 rpm = 20
 ```
 
+A pool may also leave sampling fields out for specific models with an optional
+`omit_sampling` table (model id to field names). Keys must be in that pool's
+`allowed_models`; values are non-empty arrays drawn from `temperature`, `top_p`,
+and `seed` (`max_tokens` is always sent). Omitted fields are removed from the
+request body, the stored `sampling_json`, and the request identity, so requests
+for models without an entry are unchanged. Example (test values):
+
+```toml
+[pools.neon.omit_sampling]
+"gemini-helium" = ["temperature"]
+```
+
 ## Provider-specific tool-call errors
 
 Provider response quirks live in per-pool adapters. The Groq adapter continues to

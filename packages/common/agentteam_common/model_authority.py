@@ -26,6 +26,9 @@ class Pool:
     tpd: int | None = None
     extra_fields: Mapping[str, Any] = field(default_factory=dict)
     adapter: str = "openai"
+    # Model id -> sampling fields the provider rejects for that model; they
+    # are left out of the request body and its identity hash.
+    omit_sampling: Mapping[str, frozenset[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -72,6 +75,8 @@ _ROLE_PROFILES = {
 }
 _ROLE_FIELDS = tuple(field.name for field in fields(Pin) if field.name != "role")
 _GROQ_FIELDS = ("base_url", "reset_tz", "rpm", "tpm", "rpd", "tpd")
+# `max_tokens` is never omittable: the ledger and role caps depend on it.
+_OMITTABLE_SAMPLING = frozenset({"temperature", "top_p", "seed"})
 
 
 def _env_value(
@@ -143,6 +148,7 @@ def _external_pools(path: str | None) -> dict[str, Pool]:
             raise ValueError(
                 f"pool {name!r} allowed_models must be a non-empty string array"
             )
+        omit_sampling = _omit_sampling(name, config.get("omit_sampling", {}), model_ids)
         if not isinstance(extra_fields, dict):
             raise TypeError(f"pool {name!r} extra_fields must be a TOML table")
         reserved_fields = {
@@ -194,9 +200,38 @@ def _external_pools(path: str | None) -> dict[str, Pool]:
             tpd=_optional_limit(config, "tpd"),
             extra_fields=extra_fields,
             adapter=str(adapter),
+            omit_sampling=omit_sampling,
         )
         pools[name] = pool
     return pools
+
+
+def _omit_sampling(
+    name: str, raw: Any, model_ids: list[str]
+) -> dict[str, frozenset[str]]:
+    if not isinstance(raw, dict):
+        raise TypeError(f"pool {name!r} omit_sampling must be a TOML table")
+    omit: dict[str, frozenset[str]] = {}
+    for model_id, sampling_fields in raw.items():
+        if model_id not in model_ids:
+            raise ValueError(
+                f"pool {name!r} omit_sampling model {model_id!r} "
+                "must be listed in allowed_models"
+            )
+        if (
+            not isinstance(sampling_fields, list)
+            or not sampling_fields
+            or any(
+                not isinstance(field_name, str) or field_name not in _OMITTABLE_SAMPLING
+                for field_name in sampling_fields
+            )
+        ):
+            raise ValueError(
+                f"pool {name!r} omit_sampling for {model_id!r} must be a non-empty "
+                "array drawn from temperature, top_p, and seed"
+            )
+        omit[model_id] = frozenset(sampling_fields)
+    return omit
 
 
 def _optional_limit(config: dict[str, Any], key: str) -> int | None:
