@@ -12,6 +12,12 @@ _QUOTA_SCOPES = {
     "day_tokens",
     "week_requests",
 }
+_NEON_CREDITS_REASON = (
+    "Neon AI Gateway credit balance is below the required minimum; add credits"
+)
+_NEON_BLOCKED_REASON = (
+    "Neon AI Gateway request limit has no Retry-After; it will not clear on its own"
+)
 
 
 class OpenAICompatibleAdapter:
@@ -43,6 +49,12 @@ class OpenAICompatibleAdapter:
     def tool_call_failure(self, body: dict[str, Any], has_tools: bool) -> str | None:
         return None
 
+    def terminal_failure(
+        self, status: int, body: dict[str, Any], response: httpx.Response
+    ) -> tuple[str, str] | None:
+        """Return (error_code, reason) for a provider block that no wait clears."""
+        return None
+
 
 class GroqAdapter(OpenAICompatibleAdapter):
     def tool_call_failure(self, body: dict[str, Any], has_tools: bool) -> str | None:
@@ -59,8 +71,45 @@ class GroqAdapter(OpenAICompatibleAdapter):
         return None
 
 
+class NeonAdapter(OpenAICompatibleAdapter):
+    """Neon AI Gateway account blocks: HTTP 429 with a flat
+    `{"error_code": "REQUEST_LIMIT_EXCEEDED", "message": ...}` body. Neon
+    documents that a block with `Retry-After` lifts at that time and a block
+    without it lasts until someone resolves it (e.g. adds credits)."""
+
+    def quota(
+        self, body: dict[str, Any], response: httpx.Response, now: datetime
+    ) -> tuple[datetime, str, str] | None:
+        message = body.get("message")
+        if (
+            _neon_limit_block(response.status_code, body)
+            and isinstance(message, str)
+            and "daily spend limit" in message.lower()
+        ):
+            retry_after = _retry_after_seconds(response.headers.get("retry-after"), now)
+            if retry_after is not None:
+                # Neon's daily cap is on spend, which has no scope of its own in
+                # the shared ModelOutcome contract; `day_tokens` is the closest
+                # daily scope, reused so the contract stays unchanged.
+                return now + timedelta(seconds=retry_after), "day_tokens", "header"
+        return super().quota(body, response, now)
+
+    def terminal_failure(
+        self, status: int, body: dict[str, Any], response: httpx.Response
+    ) -> tuple[str, str] | None:
+        if not _neon_limit_block(status, body):
+            return None
+        # Fixed reasons: the provider message carries account details and URLs.
+        if body.get("unavailable_reason") == "credits_required":
+            return "provider_credits_required", _NEON_CREDITS_REASON
+        if not response.headers.get("retry-after"):
+            return "provider_limit_blocked", _NEON_BLOCKED_REASON
+        return None
+
+
 _ADAPTERS = {
     "groq": GroqAdapter,
+    "neon": NeonAdapter,
     "openai": OpenAICompatibleAdapter,
     "openrouter": OpenAICompatibleAdapter,
 }
@@ -71,6 +120,10 @@ def adapter_for(name: str) -> OpenAICompatibleAdapter:
         return _ADAPTERS[name]()
     except KeyError as error:
         raise ValueError(f"unsupported model pool adapter: {name}") from error
+
+
+def _neon_limit_block(status: int, body: dict[str, Any]) -> bool:
+    return status == 429 and body.get("error_code") == "REQUEST_LIMIT_EXCEEDED"
 
 
 def _retry_after_seconds(value: str | None, now: datetime) -> float | None:

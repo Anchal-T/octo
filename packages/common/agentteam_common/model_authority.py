@@ -295,7 +295,7 @@ class ModelAuthority:
                 raise ValueError(
                     f"pool {name!r} base_url must use an HTTPS host in MODELS_FREE_HOSTS"
                 )
-            if pool.adapter not in {"groq", "openai", "openrouter"}:
+            if pool.adapter not in {"groq", "neon", "openai", "openrouter"}:
                 raise ValueError(f"pool {name!r} uses an unsupported adapter")
             if not pool.allowed_models:
                 raise ValueError(f"pool {name!r} must allow at least one model id")

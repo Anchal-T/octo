@@ -306,6 +306,7 @@ class ModelClient:
                 finished = self._now()
                 body = _json_object(response)
                 quota = adapter.quota(body, response, finished)
+                terminal = adapter.terminal_failure(status, body, response)
             except Exception:  # noqa: BLE001 — settle any failure after reservation.
                 return self._fail_reserved(
                     request,
@@ -343,6 +344,37 @@ class ModelClient:
                     retry_at=quota[0],
                     retry_at_source=quota[2],
                     scope=quota[1],
+                )
+                return outcome
+
+            if terminal is not None:
+                # A provider-side account block (e.g. no credits) that no wait
+                # clears: fail now instead of throttling. The attempt is settled
+                # as `throttled`, like a quota stop, so it is counted against the
+                # pool but never replayed as this request's stored result; once
+                # the account is fixed, the next call reaches the provider again.
+                outcome = self._result(
+                    "failed",
+                    request,
+                    request_id,
+                    pin,
+                    retry_count=retry_count,
+                    started=overall_started,
+                    finished=finished,
+                    http_status=status,
+                    error_code=terminal[0],
+                    reason=terminal[1],
+                )
+                self._finish(
+                    outcome,
+                    ordinal,
+                    "throttled",
+                    role=request.role,
+                    decision="failed",
+                    started=started,
+                    finished=finished,
+                    http_status=status,
+                    error_code=outcome.error_code,
                 )
                 return outcome
 

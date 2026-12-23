@@ -59,6 +59,18 @@ extra_fields = { provider = { allow_fallbacks = false } }
 rpm = 20
 ```
 
+Neon AI Gateway pools opt in with `adapter = "neon"`; the host is not
+auto-detected. The adapter reads Neon's flat HTTP 429
+`{"error_code": "REQUEST_LIMIT_EXCEEDED", ...}` account blocks. A daily spend
+limit with a `Retry-After` header becomes `quota_exhausted` with scope
+`day_tokens` (the contract has no spend scope). A credit block
+(`unavailable_reason = "credits_required"`) fails at once as
+`provider_credits_required`, and any other `REQUEST_LIMIT_EXCEEDED` without
+`Retry-After` fails as `provider_limit_blocked`; neither is retried in-call.
+Those failures are not replayed as the stored result for the request ID, so a
+later call reaches the provider again once the account is fixed. Per-minute
+token blocks with `Retry-After` keep the short-throttle path.
+
 ## Provider-specific tool-call errors
 
 Provider response quirks live in per-pool adapters. The Groq adapter continues to
