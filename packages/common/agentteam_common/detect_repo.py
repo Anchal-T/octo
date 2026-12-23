@@ -117,7 +117,11 @@ def detect_repository(root: str | Path) -> Detection:
     _read_env_examples(repo, detection, tracked)
     _apply_workspaces(detection, package_dirs, workspace_decls)
     _apply_components(detection)
-    if detection.image_only and detection.dockerfiles:
+    if (
+        detection.image_only
+        and detection.dockerfiles
+        and not detection.compose_builds
+    ):
         for compose in detection.compose_files:
             _add(detection.conflicts, "compose_ignores_source_dockerfile", compose)
     detection.compose_files.sort(key=lambda item: item.path)
@@ -160,7 +164,11 @@ def _read_blob(root: Path, tracked_file: TrackedFile) -> str | None:
     return result.stdout.decode(encoding="utf-8", errors="replace")
 
 
-def _read_git(
+def isolated_git_env() -> dict[str, str]:
+    return {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+
+
+def read_isolated_git(
     root: Path, *args: str, check: bool = True
 ) -> subprocess.CompletedProcess[bytes]:
     # A partial clone must not acquire missing objects during a local scan.
@@ -169,8 +177,14 @@ def _read_git(
         ["git", "--no-replace-objects", "-C", str(root), *args],
         check=check,
         capture_output=True,
-        env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""},
+        env=isolated_git_env(),
     )
+
+
+def _read_git(
+    root: Path, *args: str, check: bool = True
+) -> subprocess.CompletedProcess[bytes]:
+    return read_isolated_git(root, *args, check=check)
 
 
 def _resolved_compose_dockerfile(build: object, compose_path: str) -> str | None:
@@ -239,22 +253,118 @@ def _read_compose(
                 detection.ports.append((port, Evidence(path, line, blob)))
 
 
+_HEREDOC_START = re.compile(
+    r"<<(-)?(?:\"([^\"]+)\"|'([^']+)'|([A-Za-z_][A-Za-z0-9_]*))"
+)
+
+
+def logical_dockerfile_instructions(text: str) -> list[tuple[int, str]]:
+    """Join Dockerfile continuations the way the BuildKit parser does."""
+    escape = _dockerfile_escape(text)
+    lines = text.lstrip("\ufeff").splitlines()
+    instructions: list[tuple[int, str]] = []
+    index = 0
+    while index < len(lines):
+        start = index + 1
+        raw = lines[index]
+        index += 1
+        if raw.lstrip().startswith("#") or not raw.strip():
+            continue
+        current = raw.lstrip()
+        continued = _dockerfile_continues(current, escape)
+        if continued:
+            current = _trim_dockerfile_continuation(current, escape)
+        while continued:
+            if index >= len(lines):
+                break
+            nxt = lines[index]
+            index += 1
+            if nxt.lstrip().startswith("#") or not nxt.strip():
+                continue
+            current += nxt
+            continued = _dockerfile_continues(current, escape)
+            if continued:
+                current = _trim_dockerfile_continuation(current, escape)
+        instruction = current.strip()
+        instructions.append((start, instruction))
+        index = _skip_dockerfile_heredocs(lines, index, instruction)
+    return instructions
+
+
+def _skip_dockerfile_heredocs(
+    lines: list[str], index: int, instruction: str
+) -> int:
+    pending = [
+        (match.group(1) == "-", match.group(2) or match.group(3) or match.group(4))
+        for match in _HEREDOC_START.finditer(instruction)
+    ]
+    for strip_tabs, terminator in pending:
+        while index < len(lines):
+            raw = lines[index]
+            index += 1
+            candidate = raw.lstrip("\t") if strip_tabs else raw
+            if candidate.strip() == terminator:
+                break
+    return index
+
+
+def _dockerfile_continues(line: str, escape: str) -> bool:
+    stripped = line.rstrip(" \t")
+    return stripped.endswith(escape) and not stripped.endswith(escape + escape)
+
+
+def _trim_dockerfile_continuation(line: str, escape: str) -> str:
+    stripped = line.rstrip(" \t")
+    return stripped[: -len(escape)]
+
+
+def _dockerfile_escape(text: str) -> str:
+    for line in text.lstrip("\ufeff").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if not stripped.startswith("#"):
+            break
+        match = re.match(r"#\s*escape\s*=\s*(\\|`)\s*$", stripped)
+        if match:
+            return match.group(1)
+    return "\\"
+
+
+def _expose_ports(token: str) -> list[int]:
+    spec = token.split("/", 1)[0]
+    start_text, separator, end_text = spec.partition("-")
+    if not start_text.isdigit() or (separator and not end_text.isdigit()):
+        return []
+    start = int(start_text)
+    end = int(end_text) if separator else start
+    if not (1 <= start <= 65535 and 1 <= end <= 65535):
+        return []
+    return sorted({start, end})
+
+
 def _read_dockerfile(
     root: Path, detection: Detection, tracked_file: TrackedFile
 ) -> None:
     text = _read_blob(root, tracked_file)
     if text is None:
         return
-    for index, line in enumerate(text.splitlines(), 1):
-        stripped = line.strip()
-        if not stripped.upper().startswith("EXPOSE "):
+    for index, instruction in logical_dockerfile_instructions(text):
+        if re.match(r"^EXPOSE\s+", instruction, re.IGNORECASE) is None:
             continue
-        for token in stripped.split()[1:]:
-            number = token.split("/", 1)[0]
-            if number.isdigit():
+        for token in instruction.split()[1:]:
+            ports = _expose_ports(token)
+            if not ports:
+                _add(
+                    detection.conflicts,
+                    "unresolved_expose",
+                    Evidence(tracked_file.path, index, tracked_file.blob),
+                )
+                continue
+            for port in ports:
                 detection.ports.append(
                     (
-                        int(number),
+                        port,
                         Evidence(tracked_file.path, index, tracked_file.blob),
                     )
                 )

@@ -21,6 +21,7 @@ CONFLICT_CODES = frozenset(
         "tracked_secret_file",
         "unreadable_compose",
         "mixed_recipes",
+        "unresolved_expose",
     }
 )
 

@@ -301,6 +301,21 @@ def test_detect_cli_stages_the_pending_revision(tmp_path: Path, capsys):
     )
 
 
+def test_dockerfile_heredoc_body_does_not_create_ports_or_from_evidence(tmp_path: Path):
+    (tmp_path / "Dockerfile").write_text(
+        "FROM python:3.12\n"
+        "COPY <<FILE /tmp/note\n"
+        "EXPOSE 9999\n"
+        "FROM scratch\n"
+        "FILE\n"
+        "EXPOSE 8080\n"
+    )
+    _commit(tmp_path)
+    manifest = _manifest(tmp_path)
+    assert manifest.ports == [8080]
+    assert manifest.conflicts == []
+
+
 def test_unstaged_worktree_edit_does_not_change_detection(tmp_path: Path):
     (tmp_path / "package.json").write_text(json.dumps({"name": "demo"}))
     (tmp_path / "Dockerfile").write_text("FROM node:20\nEXPOSE 8080\n")
@@ -379,6 +394,20 @@ def test_compose_build_to_tracked_dockerfile_is_not_a_compose_conflict(
 
     assert "compose_ignores_source_dockerfile" not in manifest.conflicts
     assert manifest.recipe == "compose"
+    validate_manifest(manifest)
+
+
+def test_compose_source_build_with_database_sidecar_is_not_an_ignored_dockerfile(
+    tmp_path: Path,
+):
+    (tmp_path / "Dockerfile").write_text("FROM python:3.12\nEXPOSE 8080\n")
+    (tmp_path / "compose.yaml").write_text(
+        "services:\n  web:\n    build: .\n  db:\n    image: postgres:16\n"
+    )
+    _commit(tmp_path)
+    manifest = _manifest(tmp_path)
+    assert "compose_ignores_source_dockerfile" not in manifest.conflicts
+    assert "image_only_service" in manifest.conflicts
     validate_manifest(manifest)
 
 

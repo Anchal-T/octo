@@ -16,6 +16,9 @@ from agentteam_contracts import (
     FactQuery,
     FactQueryResponse,
     FactView,
+    FindingOccurrenceWrite,
+    FindingUpsertResult,
+    MaintenanceQueue,
     ObservationBatch,
     ObservationReceipt,
     ProposalRecord,
@@ -25,6 +28,10 @@ from agentteam_contracts import (
     RoundRecord,
     RoundWrite,
     RunRecord,
+    RuntimeLessonQuery,
+    RuntimeLessonQueryResult,
+    RuntimeLessonRecord,
+    RuntimeLessonWrite,
     RunWrite,
     ScopedArtifactWrite,
     ScopedProposalWrite,
@@ -34,6 +41,9 @@ from agentteam_contracts import (
     StoredObservationBatch,
     SymbolsResolve,
     SymbolsResolveResponse,
+    TaskActionRequest,
+    TaskLaunchResult,
+    TaskResolveResult,
 )
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exception_handlers import http_exception_handler
@@ -62,6 +72,16 @@ repo_push_lock = Lock()
 
 OBSERVATIONS_PATH = "/v1/apps/observations"
 OBSERVATION_PATH = "/v1/apps/observations/{observation_id}"
+FINDINGS_PATH = "/v1/apps/findings"
+TASK_QUEUE_PATH = "/v1/apps/tasks/queue"
+TASK_RESOLVE_PATH = "/v1/apps/tasks/resolve"
+TASK_LAUNCH_PATH = "/v1/apps/tasks/launch"
+LESSONS_PATH = "/v1/apps/lessons"
+LESSON_QUERY_PATH = "/v1/apps/lessons/query"
+_FINDING_ROUTE_PREFIXES = (
+    FINDINGS_PATH,
+    "/v1/apps/tasks",
+)
 
 
 @app.exception_handler(RequestValidationError)
@@ -76,6 +96,13 @@ async def handle_request_validation_error(
         # unknown field names in loc/msg. Never echo either for these routes.
         return JSONResponse(
             status_code=422, content={"detail": "invalid observation request"}
+        )
+    if any(
+        route_path == prefix or route_path.startswith(prefix + "/")
+        for prefix in _FINDING_ROUTE_PREFIXES
+    ):
+        return JSONResponse(
+            status_code=422, content={"detail": "invalid finding request"}
         )
     details = [
         {"loc": item["loc"], "msg": item["msg"], "type": item["type"]}
@@ -540,3 +567,39 @@ def read_scoped_observation(
         return _catalog().read_observation(_scope(app_id, repo_id), observation_id)
 
     return _run_scoped(read)
+
+
+@app.post(FINDINGS_PATH, status_code=201, response_model=FindingUpsertResult)
+def upsert_scoped_finding(request: FindingOccurrenceWrite) -> FindingUpsertResult:
+    return _run_scoped(lambda: _catalog().upsert_finding(request))
+
+
+@app.get(TASK_QUEUE_PATH, response_model=MaintenanceQueue)
+def read_maintenance_queue(app_id: str, repo_id: int) -> MaintenanceQueue:
+    return _run_scoped(
+        lambda: _catalog().list_maintenance_queue(_scope(app_id, repo_id))
+    )
+
+
+@app.post(TASK_RESOLVE_PATH, response_model=TaskResolveResult)
+def resolve_scoped_task(request: TaskActionRequest) -> TaskResolveResult:
+    return _run_scoped(
+        lambda: _catalog().resolve_task(request.scope, request.task_id)
+    )
+
+
+@app.post(TASK_LAUNCH_PATH, status_code=201, response_model=TaskLaunchResult)
+def launch_scoped_task(request: TaskActionRequest) -> TaskLaunchResult:
+    return _run_scoped(
+        lambda: _catalog().launch_task(request.scope, request.task_id)
+    )
+
+
+@app.post(LESSONS_PATH, status_code=201, response_model=RuntimeLessonRecord)
+def write_scoped_lesson(request: RuntimeLessonWrite) -> RuntimeLessonRecord:
+    return _run_scoped(lambda: _catalog().write_lesson(request))
+
+
+@app.post(LESSON_QUERY_PATH, response_model=RuntimeLessonQueryResult)
+def query_scoped_lessons(request: RuntimeLessonQuery) -> RuntimeLessonQueryResult:
+    return _run_scoped(lambda: _catalog().query_lessons(request))

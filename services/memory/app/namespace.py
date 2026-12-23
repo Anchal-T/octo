@@ -14,11 +14,26 @@ from agentteam_common.atomic_write import (
     directory_lock,
     publish_bytes_atomically,
 )
+from agentteam_common.findings import (
+    MAX_NEW_TASKS_PER_APP_PER_DAY,
+    fingerprint_signal,
+)
+from agentteam_common.runtime_memory import RuntimeLesson, lesson_visible
 from agentteam_contracts import (
     AppScope,
+    FindingOccurrenceWrite,
+    FindingUpsertResult,
+    MaintenanceQueue,
+    MaintenanceTask,
     ObservationBatch,
+    RuntimeLessonQuery,
+    RuntimeLessonQueryResult,
+    RuntimeLessonRecord,
+    RuntimeLessonWrite,
     ScopedRecord,
     StoredObservationBatch,
+    TaskLaunchResult,
+    TaskResolveResult,
 )
 from pydantic import ValidationError
 
@@ -40,6 +55,9 @@ class NamespaceUnreadable(NamespaceError):
 
 
 UNREADABLE_MESSAGE = "stored observation is unreadable"
+FINDING_UNREADABLE_MESSAGE = "stored finding is unreadable"
+_ACTIVE_TASK_STATUSES = {"queued", "deferred", "running"}
+_QUEUE_TASK_STATUSES = {"queued", "deferred", "running"}
 
 
 def admit_new_app(scope: AppScope | None, action: str) -> AppScope:
@@ -173,6 +191,378 @@ class NamespaceStore:
         if stored.id != observation_id or stored.scope != scope:
             raise NamespaceMiss("observation not found")
         return stored
+
+    def upsert_finding(self, request: FindingOccurrenceWrite) -> FindingUpsertResult:
+        scope = admit_new_app(request.scope, "findings")
+        expected = fingerprint_signal(
+            scope,
+            request.signal,
+            environment_digest=request.environment_digest,
+            source_sha=request.source_sha,
+        )
+        if expected != request.fingerprint:
+            raise NamespaceError("finding fingerprint mismatch")
+        occurrence_id = stable_id(
+            "occ",
+            f"{scope.repo_id}|{scope.app_id}|{request.run_id}|"
+            f"{request.producer}|{request.collection_id}|{request.signal.occurrence_key}",
+        )
+        finding_id = stable_id(
+            "fnd", f"{scope.repo_id}|{scope.app_id}|{request.fingerprint}"
+        )
+        app_dir = self._app_dir(scope)
+        app_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        occurrence_path = app_dir / "occurrences" / f"{occurrence_id}.json"
+        finding_path = app_dir / "findings" / f"{finding_id}.json"
+        request_payload = request.model_dump(mode="json")
+        with directory_lock(app_dir) as directory_fd:
+            if occurrence_path.is_file():
+                stored = self._read_json(occurrence_path)
+                stored_request = {
+                    key: stored[key] for key in request_payload if key in stored
+                }
+                if stored_request != request_payload:
+                    raise NamespaceConflict(
+                        "finding occurrence already exists with a different payload"
+                    )
+                return FindingUpsertResult.model_validate(stored["result"])
+
+            finding = (
+                self._read_json(finding_path) if finding_path.is_file() else None
+            )
+            if finding is None:
+                finding = {
+                    "id": finding_id,
+                    "scope": scope.model_dump(mode="json"),
+                    "fingerprint": request.fingerprint,
+                    "classification": request.classification,
+                    "status": "open",
+                    "first_seen": request.seen_at.isoformat(),
+                    "last_seen": request.seen_at.isoformat(),
+                    "occurrence_count": 0,
+                    "occurrence_ids": [],
+                    "active_task_id": None,
+                    "last_task_id": None,
+                    "attempt": 0,
+                    "triage": request.triage.model_dump(mode="json"),
+                }
+            finding["last_seen"] = request.seen_at.isoformat()
+            finding["occurrence_count"] = int(finding["occurrence_count"]) + 1
+            finding["occurrence_ids"] = [*finding.get("occurrence_ids", []), occurrence_id]
+            finding["triage"] = request.triage.model_dump(mode="json")
+            finding["classification"] = request.classification
+
+            result = self._admit_finding_task(
+                app_dir, scope, request, finding, finding_id
+            )
+            occurrence_record = {
+                **request_payload,
+                "id": occurrence_id,
+                "result": result.model_dump(mode="json"),
+            }
+            self._write_json(finding_path, finding)
+            self._write_json(occurrence_path, occurrence_record)
+            os.fsync(directory_fd)
+            return result
+
+    def list_maintenance_queue(self, scope: AppScope) -> MaintenanceQueue:
+        admit_new_app(scope, "tasks")
+        folder = self._app_dir(scope) / "tasks"
+        tasks: list[MaintenanceTask] = []
+        if folder.is_dir():
+            for path in sorted(folder.glob("tsk-*.json")):
+                payload = self._read_json(path)
+                if payload.get("status") in _QUEUE_TASK_STATUSES:
+                    tasks.append(
+                        MaintenanceTask.model_validate(
+                            {
+                                "task_id": payload["task_id"],
+                                "finding_id": payload["finding_id"],
+                                "fingerprint": payload["fingerprint"],
+                                "status": payload["status"],
+                                "attempt": payload["attempt"],
+                                "occurrence_count": payload["occurrence_count"],
+                                "deferred_reason": payload.get("deferred_reason"),
+                                "regression_of": payload.get("regression_of"),
+                                "triage": payload["triage"],
+                                "issue_id": None,
+                            }
+                        )
+                    )
+        return MaintenanceQueue(tasks=tasks)
+
+    def launch_task(self, scope: AppScope, task_id: str) -> TaskLaunchResult:
+        admit_new_app(scope, "tasks")
+        self._require_task_id(task_id)
+        app_dir = self._app_dir(scope)
+        path = app_dir / "tasks" / f"{task_id}.json"
+        app_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with directory_lock(app_dir) as directory_fd:
+            if not path.is_file():
+                raise NamespaceMiss("task not found")
+            task = self._read_json(path)
+            if task.get("scope") != scope.model_dump(mode="json"):
+                raise NamespaceMiss("task not found")
+            if task.get("status") == "deferred":
+                raise NamespaceConflict("deferred task cannot launch")
+            if task.get("status") == "resolved":
+                raise NamespaceConflict("resolved task cannot launch")
+            if task.get("launch_id"):
+                return TaskLaunchResult(
+                    task_id=task_id,
+                    launch_id=str(task["launch_id"]),
+                    launch_count=int(task["launch_count"]),
+                    status=task["status"],
+                )
+            launch_id = stable_id(
+                "lnch", f"{scope.repo_id}|{scope.app_id}|{task_id}"
+            )
+            task["launch_id"] = launch_id
+            task["launch_count"] = 1
+            task["status"] = "running"
+            self._write_json(path, task)
+            os.fsync(directory_fd)
+            return TaskLaunchResult(
+                task_id=task_id,
+                launch_id=launch_id,
+                launch_count=1,
+                status="running",
+            )
+
+    def resolve_task(self, scope: AppScope, task_id: str) -> TaskResolveResult:
+        admit_new_app(scope, "tasks")
+        self._require_task_id(task_id)
+        app_dir = self._app_dir(scope)
+        path = app_dir / "tasks" / f"{task_id}.json"
+        app_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with directory_lock(app_dir) as directory_fd:
+            if not path.is_file():
+                raise NamespaceMiss("task not found")
+            task = self._read_json(path)
+            if task.get("scope") != scope.model_dump(mode="json"):
+                raise NamespaceMiss("task not found")
+            finding_id = str(task["finding_id"])
+            finding_path = app_dir / "findings" / f"{finding_id}.json"
+            task["status"] = "resolved"
+            self._write_json(path, task)
+            if finding_path.is_file():
+                finding = self._read_json(finding_path)
+                finding["status"] = "resolved"
+                if finding.get("active_task_id") == task_id:
+                    finding["active_task_id"] = None
+                self._write_json(finding_path, finding)
+            os.fsync(directory_fd)
+            return TaskResolveResult(task_id=task_id, finding_id=finding_id)
+
+    def write_lesson(self, request: RuntimeLessonWrite) -> RuntimeLessonRecord:
+        if not request.evidence_passed:
+            raise NamespaceError("runtime lesson requires executable evidence")
+        scope = admit_new_app(request.scope, "lessons")
+        lesson_id = stable_id(
+            "les",
+            f"{scope.repo_id}|{scope.app_id}|{request.kind}|{request.claim}|"
+            f"{request.valid_from_commit}|{request.blob_hash}|{request.flow_digest}",
+        )
+        record = RuntimeLessonRecord(
+            **request.model_dump(),
+            id=lesson_id,
+            closed_by=None,
+        )
+        app_dir = self._app_dir(scope)
+        path = app_dir / "lessons" / f"{lesson_id}.json"
+        app_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with directory_lock(app_dir) as directory_fd:
+            if path.is_file():
+                stored = RuntimeLessonRecord.model_validate(self._read_json(path))
+                if stored.model_dump(mode="json") != record.model_dump(mode="json"):
+                    raise NamespaceConflict(
+                        "runtime lesson already exists with a different payload"
+                    )
+                return stored
+            self._write_json(path, record.model_dump(mode="json"))
+            os.fsync(directory_fd)
+        return record
+
+    def query_lessons(self, request: RuntimeLessonQuery) -> RuntimeLessonQueryResult:
+        scope = admit_new_app(request.scope, "lessons")
+        folder = self._app_dir(scope) / "lessons"
+        if not folder.is_dir():
+            return RuntimeLessonQueryResult(lessons=[])
+        visible: list[RuntimeLessonRecord] = []
+        ancestors = set(request.ancestors)
+        for path in sorted(folder.glob("*.json")):
+            record = RuntimeLessonRecord.model_validate(self._read_json(path))
+            lesson = RuntimeLesson(
+                kind=record.kind,
+                repo_id=scope.repo_id,
+                app_id=scope.app_id,
+                claim=record.claim,
+                valid_from_commit=record.valid_from_commit,
+                source_digest=record.source_digest,
+                manifest_digest=record.manifest_digest,
+                fixture_digest=record.fixture_digest,
+                flow_digest=record.flow_digest,
+                file_path=record.file_path,
+                blob_hash=record.blob_hash,
+                closed_by=record.closed_by,
+            )
+            if lesson_visible(
+                lesson,
+                repo_id=scope.repo_id,
+                app_id=scope.app_id,
+                commit=request.commit,
+                ancestors=ancestors,
+                source_digest=request.source_digest,
+                manifest_digest=request.manifest_digest,
+                fixture_digest=request.fixture_digest,
+                flow_digest=request.flow_digest,
+                blob_hash=request.blob_hash,
+            ):
+                visible.append(record)
+        return RuntimeLessonQueryResult(lessons=visible)
+
+    def close_lesson(
+        self, scope: AppScope, lesson_id: str, closing_id: str
+    ) -> RuntimeLessonRecord:
+        admit_new_app(scope, "lessons")
+        path = self._app_dir(scope) / "lessons" / f"{lesson_id}.json"
+        if not path.is_file():
+            raise NamespaceMiss("lesson not found")
+        record = RuntimeLessonRecord.model_validate(self._read_json(path))
+        if record.closed_by is None:
+            record = record.model_copy(update={"closed_by": closing_id})
+            self._write_json(path, record.model_dump(mode="json"))
+        return record
+
+    def _admit_finding_task(
+        self,
+        app_dir: Path,
+        scope: AppScope,
+        request: FindingOccurrenceWrite,
+        finding: dict[str, object],
+        finding_id: str,
+    ) -> FindingUpsertResult:
+        occurrence_count = int(finding["occurrence_count"])
+        if not request.admission_eligible:
+            finding["status"] = "open"
+            return FindingUpsertResult(
+                occurrence_id=stable_id(
+                    "occ",
+                    f"{scope.repo_id}|{scope.app_id}|{request.run_id}|"
+                    f"{request.producer}|{request.collection_id}|"
+                    f"{request.signal.occurrence_key}",
+                ),
+                finding_id=finding_id,
+                fingerprint=request.fingerprint,
+                task_id=None,
+                admission="excluded",
+                reason=request.classification,
+                occurrence_count=occurrence_count,
+            )
+
+        active_task_id = finding.get("active_task_id")
+        if isinstance(active_task_id, str) and active_task_id:
+            task_path = app_dir / "tasks" / f"{active_task_id}.json"
+            task = self._read_json(task_path)
+            if task.get("status") in _ACTIVE_TASK_STATUSES:
+                task["occurrence_count"] = int(task["occurrence_count"]) + 1
+                task["last_seen"] = request.seen_at.isoformat()
+                self._write_json(task_path, task)
+                finding["status"] = "open"
+                return FindingUpsertResult(
+                    occurrence_id=stable_id(
+                        "occ",
+                        f"{scope.repo_id}|{scope.app_id}|{request.run_id}|"
+                        f"{request.producer}|{request.collection_id}|"
+                        f"{request.signal.occurrence_key}",
+                    ),
+                    finding_id=finding_id,
+                    fingerprint=request.fingerprint,
+                    task_id=active_task_id,
+                    admission="updated",
+                    occurrence_count=occurrence_count,
+                    regression_of=task.get("regression_of"),
+                )
+
+        previous_task_id = finding.get("last_task_id")
+        resolved_regression = (
+            finding.get("status") == "resolved"
+            and isinstance(previous_task_id, str)
+            and previous_task_id
+        )
+        attempt = int(finding.get("attempt") or 0) + 1
+        task_id = stable_id(
+            "tsk",
+            f"{scope.repo_id}|{scope.app_id}|{request.fingerprint}|{attempt}",
+        )
+        day = request.seen_at.date().isoformat()
+        cap_path = app_dir / "admissions" / f"{day}.json"
+        queued_today = 0
+        if cap_path.is_file():
+            queued_today = int(self._read_json(cap_path).get("queued_new_tasks", 0))
+        deferred = queued_today >= MAX_NEW_TASKS_PER_APP_PER_DAY
+        status = "deferred" if deferred else "queued"
+        admission = (
+            "regression"
+            if resolved_regression and not deferred
+            else ("deferred" if deferred else "queued")
+        )
+        reason = "daily_task_cap" if deferred else None
+        regression_of = previous_task_id if resolved_regression else None
+        task = {
+            "task_id": task_id,
+            "finding_id": finding_id,
+            "fingerprint": request.fingerprint,
+            "scope": scope.model_dump(mode="json"),
+            "status": status,
+            "attempt": attempt,
+            "occurrence_count": 1,
+            "deferred_reason": reason,
+            "regression_of": regression_of,
+            "triage": request.triage.model_dump(mode="json"),
+            "issue_id": None,
+            "first_seen": request.seen_at.isoformat(),
+            "last_seen": request.seen_at.isoformat(),
+            "launch_id": None,
+            "launch_count": 0,
+        }
+        self._write_json(app_dir / "tasks" / f"{task_id}.json", task)
+        if not deferred:
+            cap_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            self._write_json(cap_path, {"queued_new_tasks": queued_today + 1})
+        finding["status"] = "open"
+        finding["active_task_id"] = task_id
+        finding["last_task_id"] = task_id
+        finding["attempt"] = attempt
+        return FindingUpsertResult(
+            occurrence_id=stable_id(
+                "occ",
+                f"{scope.repo_id}|{scope.app_id}|{request.run_id}|"
+                f"{request.producer}|{request.collection_id}|"
+                f"{request.signal.occurrence_key}",
+            ),
+            finding_id=finding_id,
+            fingerprint=request.fingerprint,
+            task_id=task_id,
+            admission=admission,
+            reason=reason,
+            regression_of=regression_of,
+            occurrence_count=occurrence_count,
+        )
+
+    def _read_json(self, path: Path) -> dict[str, object]:
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise NamespaceUnreadable(FINDING_UNREADABLE_MESSAGE) from error
+        if not isinstance(payload, dict):
+            raise NamespaceUnreadable(FINDING_UNREADABLE_MESSAGE)
+        return payload
+
+    @staticmethod
+    def _require_task_id(task_id: str) -> None:
+        if re.fullmatch(r"tsk-[0-9a-f]{64}", task_id) is None:
+            raise NamespaceError("invalid task id")
 
     def _reject_conflict(self, path: Path, payload: dict[str, object]) -> None:
         if not path.is_file():
