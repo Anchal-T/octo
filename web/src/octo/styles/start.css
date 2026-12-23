@@ -1,0 +1,213 @@
+/* start section: "Start in three steps." Three cells with shared hairlines, each
+   with a small sample screen. The screens are pictures: every size inside them is
+   in --u, 1/336 of the screen's width, so they scale as one image and keep their
+   336 x 204 proportions in any cell. */
+.start {
+  --start-cell-pad: 32px;
+  --start-cell-pad-end: 36px;
+  --start-picked: color-mix(in oklab, var(--accent) 10%, var(--card));
+  padding-bottom: calc(var(--section-pad) * 0.75);
+}
+
+.start__body { padding-top: max(var(--space-xl), calc(var(--section-pad) - 48px)); }
+.start .sub { margin-top: var(--space-lg); }
+
+/* The row of steps. Rails give the outer edges; cells share the inner hairlines. */
+.start__steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-top: var(--space-3xl);
+  border-block: 1px solid var(--rule);
+}
+.start__step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 399px;
+  padding: var(--start-cell-pad) var(--start-cell-pad) var(--start-cell-pad-end);
+}
+.start__step + .start__step { border-left: 1px solid var(--rule); padding-left: calc(var(--start-cell-pad) - 1px); }
+
+.start__num {
+  font: 500 var(--text-2xs)/1 var(--font-mono);
+  color: var(--accent);
+}
+.start__title {
+  margin-top: 13px;
+  font-size: var(--text-title);
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+}
+.start__line {
+  margin-top: 5px;
+  font-size: var(--text-md);
+  line-height: 1.5;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+
+/* The sample screen */
+.start__shot {
+  container-type: inline-size;
+  width: 100%;
+  max-width: 336px;
+  margin-top: auto;
+  padding-top: var(--space-xl);
+}
+.start__screen {
+  --u: 1px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  aspect-ratio: 336 / 204;
+  overflow: hidden;
+  padding: calc(var(--u) * 20) calc(var(--u) * 20) calc(var(--u) * 12);
+  font-size: calc(var(--u) * 14);
+  line-height: 1.4;
+  color: var(--ink);
+  user-select: none;
+}
+@supports (width: 1cqi) {
+  .start__screen { --u: calc(100cqi / 336); }
+}
+
+.start__sample {
+  margin-top: auto;
+  font: 400 calc(var(--u) * 11)/1.4 var(--font-mono);
+  color: var(--muted);
+}
+.start__kicker {
+  font-size: calc(var(--u) * 12);
+  line-height: calc(var(--u) * 16);
+  color: var(--muted);
+}
+
+/* 01: sign in */
+.start__brand {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 6);
+  height: calc(var(--u) * 24);
+  font-weight: 500;
+}
+.start__brand .octo-mark {
+  width: calc(var(--u) * 24);
+  height: calc(var(--u) * 24);
+  color: var(--accent);
+  --eye: var(--card);
+}
+.start__field,
+.start__go {
+  display: flex;
+  align-items: center;
+  height: calc(var(--u) * 40);
+  border-radius: calc(var(--u) * 8);
+}
+.start__field {
+  margin-top: calc(var(--u) * 22);
+  padding-inline: calc(var(--u) * 14);
+  border: 1px solid var(--rule);
+  color: var(--muted);
+}
+.start__go {
+  justify-content: center;
+  margin-top: calc(var(--u) * 14);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+/* 02: pick your app */
+.start__screen--repos { padding-top: calc(var(--u) * 18); padding-bottom: calc(var(--u) * 10); }
+.start__repos {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--u) * 4);
+  margin: calc(var(--u) * 10) calc(var(--u) * -12) 0;
+}
+.start__repo {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  height: calc(var(--u) * 42);
+  padding-inline: calc(var(--u) * 12);
+  border-radius: calc(var(--u) * 8);
+  font-family: var(--font-mono);
+  color: var(--muted);
+}
+.start__repo--picked {
+  background: var(--start-picked);
+  color: var(--ink);
+  font-weight: 500;
+}
+.start__connect {
+  display: flex;
+  align-items: center;
+  height: calc(var(--u) * 28);
+  padding-inline: calc(var(--u) * 12);
+  border-radius: calc(var(--u) * 6);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font: 600 calc(var(--u) * 13)/1 var(--font-sans);
+}
+
+/* 03: octo gets to know it */
+.start__screen--checks { padding-top: calc(var(--u) * 18); }
+.start__checks {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--u) * 16);
+  margin-top: calc(var(--u) * 17);
+}
+.start__check {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 12);
+  line-height: calc(var(--u) * 20);
+}
+.start__check::before {
+  content: "";
+  flex: none;
+  width: calc(var(--u) * 10);
+  height: calc(var(--u) * 10);
+  margin-left: calc(var(--u) * 2);
+  border-radius: 50%;
+  background: var(--accent);
+}
+.start__check--now::before {
+  background: transparent;
+  box-shadow: inset 0 0 0 calc(var(--u) * 2) var(--accent);
+}
+
+/* Tablet: two cells, then the third across the row with its screen beside its text. */
+@media (max-width: 1100px) {
+  .start__steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .start__step { min-height: 0; }
+  .start__step:nth-child(3) {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: auto auto 1fr;
+    column-gap: calc(var(--start-cell-pad) * 2);
+    align-content: start;
+    padding-left: var(--start-cell-pad);
+    border-left: 0;
+    border-top: 1px solid var(--rule);
+  }
+  .start__step:nth-child(3) > :not(.start__shot) { grid-column: 1; }
+  .start__step:nth-child(3) > .start__shot { grid-column: 2; grid-row: 1 / -1; align-self: end; padding-top: 0; }
+}
+
+/* Phones: one column, in reading order. */
+@media (max-width: 719px) {
+  .start { --start-cell-pad: 24px; --start-cell-pad-end: 28px; }
+  .start__steps { grid-template-columns: minmax(0, 1fr); margin-top: var(--space-2xl); }
+  .start__step + .start__step { padding-left: var(--start-cell-pad); border-left: 0; border-top: 1px solid var(--rule); }
+  .start__step:nth-child(3) { display: flex; grid-column: auto; }
+  .start__step:nth-child(3) > .start__shot { padding-top: var(--space-lg); }
+  .start__shot { padding-top: var(--space-lg); }
+  .start__title { margin-top: 12px; }
+}

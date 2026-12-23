@@ -1,0 +1,98 @@
+/* fixes section styles: "[ 02 / 05 ] how it fixes", the before/after card.
+   Spacing is on the 4px scale except two gaps the design sets off it: 14px between
+   the field and the photo box, and 6px between the try pills (base.css's own pill gap).
+   The tags are mono because the approved design sets them in Geist Mono. */
+.fixes {
+  /* Section-local tokens. */
+  --fixes-before-bg: color-mix(in oklab, var(--paper) 55%, var(--card)); /* the "before" half's light tint */
+  --fixes-dash-err: var(--err);                                           /* the before photo box's red dashed border */
+  --fixes-dash: var(--rule);                                              /* the after photo box's dashed border */
+  /* --err and --live read below 4.5:1 as 12-15px text on these surfaces;
+     these keep the hue and darken it just enough for AA. */
+  --fixes-err-text: color-mix(in oklab, var(--err) 80%, var(--ink)); /* AA on the tinted chip */
+  --fixes-live-text: color-mix(in oklab, var(--live) 80%, var(--ink)); /* AA on the tinted chip */
+  --fixes-pad: var(--space-xl);
+}
+
+.fixes__inner {
+  /* The head starts one section-pad below the section's hairline; the .sec-head row takes 46px of it. */
+  padding-top: max(var(--space-2xl), calc(var(--section-pad) - 46px));
+  padding-bottom: var(--space-3xl);
+}
+.fixes__sub { max-width: 44rem; }
+
+.fixes__figure { margin-top: var(--space-3xl); }
+.fixes__card { overflow: hidden; }
+
+/* Two identical halves: only the status words, their colour and the dashed border differ. */
+.fixes__halves { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.fixes__half { min-width: 0; background: var(--card); }
+.fixes__half + .fixes__half { border-left: 1px solid var(--rule); }
+.fixes__half--before { --fixes-state: var(--fixes-err-text); --fixes-photo-border: var(--fixes-dash-err); background: var(--fixes-before-bg); }
+.fixes__half--after { --fixes-state: var(--fixes-live-text); --fixes-photo-border: var(--fixes-dash); }
+
+.fixes__tag {
+  display: flex; align-items: center; min-height: 56px; padding: 0 var(--fixes-pad);
+  border-bottom: 1px solid var(--rule);
+  font: 500 var(--text-2xs)/1.3 var(--font-mono); color: var(--fixes-state);
+}
+
+.fixes__screen { padding: 28px var(--fixes-pad) 40px; }
+.fixes__title { font-size: var(--text-title); font-weight: 600; line-height: 1.2; letter-spacing: -0.01em; }
+.fixes__field {
+  display: flex; align-items: center; min-height: 40px; margin-top: var(--space-md); padding: 0 var(--space-sm);
+  background: var(--card); border: 1px solid var(--rule); border-radius: var(--radius-sm);
+  font-size: var(--text-sm); line-height: 1.3;
+}
+.fixes__photo {
+  position: relative; display: flex; align-items: center; min-height: 84px; margin-top: 14px; padding: var(--space-sm) var(--space-md);
+  background: var(--card); border-radius: var(--radius-sm);
+}
+/* The dashed edge is an SVG rect so the dashes keep the design's 6/4 rhythm round the corners. */
+.fixes__dash { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.fixes__dash rect {
+  x: 0.5px; y: 0.5px; width: calc(100% - 1px); height: calc(100% - 1px); rx: 7.5px;
+  fill: none; stroke: var(--fixes-photo-border); stroke-width: 1; stroke-dasharray: 6 4;
+}
+.fixes__chip {
+  position: relative; display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2xs) var(--space-xs); max-width: 100%;
+  padding: 8px 12px; border-radius: 6px; background: var(--tint);
+  font: 400 var(--text-2xs)/16px var(--font-sans);
+}
+.fixes__file { font-family: var(--font-mono); color: var(--ink); overflow-wrap: anywhere; }
+.fixes__status { color: var(--fixes-state); }
+
+.fixes__actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-md); margin-top: 20px; }
+.fixes__save {
+  display: inline-flex; align-items: center; min-height: 36px; padding: 0 var(--space-md);
+  border-radius: var(--radius-sm); background: var(--ink); color: var(--card);
+  font: 600 var(--text-xs)/1 var(--font-sans); white-space: nowrap;
+}
+.fixes__msg { font-size: var(--text-sm); font-weight: 500; line-height: 1.4; color: var(--fixes-state); }
+
+/* Bottom strip: octo's note, then the three passing tries. */
+.fixes__strip {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm) var(--space-md);
+  min-height: 60px; padding: var(--space-sm) var(--space-lg);
+  background: var(--tint-soft); border-top: 1px solid var(--rule);
+}
+.fixes__note { flex: 1 1 360px; display: flex; align-items: center; gap: var(--space-sm); min-width: 0; }
+.fixes__note .octo-mark { color: var(--accent); --eye: var(--tint-soft); }
+.fixes__note p { font-size: var(--text-xs); line-height: 1.45; color: var(--muted); }
+.fixes__note strong { margin-right: var(--space-xs); font-weight: 600; color: var(--ink); }
+.fixes__tries { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+
+/* Below ~900px the halves stack (before above after) and the strip puts the pills under the note. */
+@media (max-width: 900px) {
+  .fixes__halves { grid-template-columns: minmax(0, 1fr); }
+  .fixes__half + .fixes__half { border-left: 0; border-top: 1px solid var(--rule); }
+  .fixes__strip { padding-block: var(--space-md); }
+  .fixes__note { flex-basis: 100%; align-items: flex-start; }
+  .fixes__note p { font-size: var(--text-md); }
+  .fixes__tries { flex-basis: 100%; margin-left: 0; padding-left: calc(24px + var(--space-sm)); }
+}
+
+@media (max-width: 600px) {
+  .fixes { --fixes-pad: var(--space-lg); }
+  .fixes__figure { margin-top: var(--space-2xl); }
+}
