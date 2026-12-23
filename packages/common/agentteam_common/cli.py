@@ -17,6 +17,12 @@ from .manifest import ManifestError, compile_manifest, manifest_digest
 from .manifest_approval import ApprovalError, ApprovalStore
 from .recovery import RecoveryError, recover_issue_run
 from .runtime_plan import RuntimePlanError, compile_runtime_plan
+from .runtime_run import (
+    HttpProbe,
+    RuntimeRunError,
+    RuntimeRunRequest,
+    run_approved_runtime,
+)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -92,11 +98,12 @@ def _build_parser() -> argparse.ArgumentParser:
     plan_runtime = sub.add_parser(
         "plan-runtime", help="Compile an approved offline runtime plan."
     )
-    plan_runtime.add_argument("path")
-    plan_runtime.add_argument("--store", type=Path, required=True)
-    plan_runtime.add_argument("--app-id", required=True)
-    plan_runtime.add_argument("--repo-id", type=int, required=True)
-    plan_runtime.add_argument("--digest", required=True)
+    _add_approved_runtime_args(plan_runtime)
+    run_runtime = sub.add_parser(
+        "run-runtime",
+        help="Build, probe, and stop one approved single-Dockerfile app.",
+    )
+    _add_approved_runtime_args(run_runtime)
     status = sub.add_parser("status", help="Read run status, checkpoints and model spend.")
     status.add_argument("issue_id")
     status.add_argument("--attempt", type=int, default=1)
@@ -110,6 +117,8 @@ def run_cli(
     argv: Sequence[str] | None = None,
     *,
     transport: httpx.BaseTransport | None = None,
+    docker_runner=None,
+    http_probe: HttpProbe | None = None,
 ) -> int:
     args = _build_parser().parse_args(list(argv) if argv is not None else None)
     if args.command == "recover":
@@ -120,6 +129,8 @@ def run_cli(
         return _run_approve_manifest(args)
     if args.command == "plan-runtime":
         return _run_plan_runtime(args)
+    if args.command == "run-runtime":
+        return _run_runtime(args, docker_runner=docker_runner, http_probe=http_probe)
     if args.command == "status":
         return _run_status(args, transport)
 
@@ -203,6 +214,14 @@ def _run_recovery(
     return 0
 
 
+def _add_approved_runtime_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("path")
+    parser.add_argument("--store", type=Path, required=True)
+    parser.add_argument("--app-id", required=True)
+    parser.add_argument("--repo-id", type=int, required=True)
+    parser.add_argument("--digest", required=True)
+
+
 def _run_detect(args: argparse.Namespace) -> int:
     try:
         manifest = compile_manifest(
@@ -251,6 +270,37 @@ def _run_plan_runtime(args: argparse.Namespace) -> int:
         )
         return 1
     print(json.dumps(plan))
+    return 0
+
+
+def _run_runtime(
+    args: argparse.Namespace,
+    *,
+    docker_runner=None,
+    http_probe: HttpProbe | None = None,
+) -> int:
+    try:
+        result = run_approved_runtime(
+            RuntimeRunRequest(
+                path=Path(args.path),
+                app_id=args.app_id,
+                repo_id=args.repo_id,
+                digest=args.digest,
+                approvals=ApprovalStore(args.store),
+            ),
+            docker_runner=docker_runner,
+            http_probe=http_probe,
+        )
+    except (RuntimePlanError, RuntimeRunError) as error:
+        print(f"Runtime run failed: {error}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError):
+        print(
+            "Runtime run failed: check the checkout, scope, approval store, and Docker.",
+            file=sys.stderr,
+        )
+        return 1
+    print(json.dumps(result))
     return 0
 
 
