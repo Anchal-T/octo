@@ -36,6 +36,7 @@ from agentteam_contracts import (
     ObservationCollectRequest,
     ObservationReceipt,
     OperatorRunStatus,
+    RunProgress,
     RunStartAccepted,
     RunStatus,
     RunStatusV2,
@@ -62,7 +63,7 @@ from .issue_run_v2 import (
 )
 from .models import Ledger, ModelClient, Store
 from .models.pools import pin_for
-from .operator_status import inspect_run
+from .operator_status import inspect_progress, inspect_run
 from .plan import (
     build_issue_plan,
     build_issue_plan_v1,
@@ -588,7 +589,31 @@ def operator_run_status(
             status_code=503, detail="Run status evidence is unavailable"
         ) from error
     except (ValueError, TypeError, KeyError) as error:
-        raise HTTPException(status_code=502, detail="Invalid run status evidence") from error
+        raise HTTPException(
+            status_code=502, detail="Invalid run status evidence"
+        ) from error
+    if result is None:
+        raise HTTPException(status_code=404, detail="Workflow run not found")
+    return result
+
+
+@app.get("/v2/issues/{issue_id}/progress", response_model=RunProgress)
+def run_progress(
+    issue_id: str = Path(min_length=1, max_length=200),
+    attempt: int = Query(default=1, ge=1, le=99),
+) -> RunProgress:
+    """Public-safe progress of one run attempt (read-only; feeds the gateway)."""
+    try:
+        with httpx.Client(timeout=5, trust_env=False) as client:
+            result = inspect_progress(client, settings, issue_id, attempt)
+    except (httpx.HTTPError, OSError) as error:
+        raise HTTPException(
+            status_code=503, detail="Run progress evidence is unavailable"
+        ) from error
+    except (ValueError, TypeError, KeyError) as error:
+        raise HTTPException(
+            status_code=502, detail="Invalid run progress evidence"
+        ) from error
     if result is None:
         raise HTTPException(status_code=404, detail="Workflow run not found")
     return result
@@ -733,9 +758,7 @@ async def ingest_findings(request: FindingIngestRequest) -> FindingIngestResult:
                 triage=deterministic_triage(signal),
                 signal=signal,
             )
-            raw = await post_memory(
-                MEMORY_FINDINGS_PATH, write.model_dump(mode="json")
-            )
+            raw = await post_memory(MEMORY_FINDINGS_PATH, write.model_dump(mode="json"))
             items.append(FindingUpsertResult.model_validate(raw))
         return FindingIngestResult(items=items)
     except (httpx.HTTPError, TypeError, ValueError) as error:
@@ -745,9 +768,7 @@ async def ingest_findings(request: FindingIngestRequest) -> FindingIngestResult:
 @app.get(TASK_QUEUE_PATH, response_model=MaintenanceQueue)
 async def read_maintenance_queue(app_id: str, repo_id: int) -> MaintenanceQueue:
     try:
-        raw = await get_memory(
-            TASK_QUEUE_PATH, {"app_id": app_id, "repo_id": repo_id}
-        )
+        raw = await get_memory(TASK_QUEUE_PATH, {"app_id": app_id, "repo_id": repo_id})
         return MaintenanceQueue.model_validate(raw)
     except (httpx.HTTPError, TypeError, ValueError) as error:
         raise _memory_http_error(error, "finding occurrence conflict") from error
@@ -756,9 +777,7 @@ async def read_maintenance_queue(app_id: str, repo_id: int) -> MaintenanceQueue:
 @app.post(TASK_RESOLVE_PATH, response_model=TaskResolveResult)
 async def resolve_maintenance_task(request: TaskActionRequest) -> TaskResolveResult:
     try:
-        raw = await post_memory(
-            TASK_RESOLVE_PATH, request.model_dump(mode="json")
-        )
+        raw = await post_memory(TASK_RESOLVE_PATH, request.model_dump(mode="json"))
         return TaskResolveResult.model_validate(raw)
     except (httpx.HTTPError, TypeError, ValueError) as error:
         raise _memory_http_error(error, "task resolve conflict") from error
