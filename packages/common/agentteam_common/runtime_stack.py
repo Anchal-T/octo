@@ -10,6 +10,7 @@ import hashlib
 import json
 import secrets
 import tempfile
+import time
 from pathlib import Path
 
 import yaml
@@ -23,14 +24,14 @@ from .runtime_run import (
     RuntimeRunError,
     _build_image,
     _cleanup_owned,
-    _create_network,
     _docker,
     _export_commit,
+    _remove_owned,
     _require_cached_bases,
     _run_docker,
-    _start_container,
 )
 from .runtime_state import write_receipt
+from .runtime_supervisor import _sidecar_probe
 
 _DB_ENGINES = {
     "postgres": "postgres",
@@ -164,10 +165,11 @@ def supervise_stack(
                 if plan["build_context"] != "."
                 else tree,
             )
-            _create_network(runner, network, labels)
+            _create_internal_network(runner, network, labels)
             db_snapshot = None
             if plan["database"]:
                 _start_database(runner, db_name, network, labels, plan["database"])
+                _wait_for_database(runner, db_name, str(plan["database"]["engine"]))
                 db_snapshot = snapshot_database(
                     runner,
                     engine=str(plan["database"]["engine"]),
@@ -176,19 +178,20 @@ def supervise_stack(
                     run_id=run_id,
                 )
             port = int((plan["ports"] or [8080])[0])
-            container_id = _start_container(
+            container_id = _start_internal_container(
                 runner,
                 name=container,
                 image=image_id,
                 network=network,
-                container_port=port,
                 labels=labels,
             )
             probe = (
                 http_probe(container, port)
                 if http_probe
-                else {"ok": True, "status_code": 200}
+                else _sidecar_probe(runner, container_id, port)
             )
+            if not probe.get("ok"):
+                raise RuntimeRunError("runtime probe failed")
             return {
                 "schema_version": 1,
                 "app_id": app_id,
@@ -210,15 +213,14 @@ def supervise_stack(
     finally:
         receipt["status"] = "stopping"
         write_receipt(state_dir, receipt)
-        _cleanup_owned(runner, run_id, container=container, network=network)
         try:
-            _run_docker(
-                runner,
-                ["docker", "rm", "-f", db_name],
-                error="runtime cleanup failed",
-            )
+            _cleanup_owned(runner, run_id, container=container, network=network)
+            if plan.get("database"):
+                _remove_owned(runner, ["docker", "rm", "-f", db_name])
         except RuntimeRunError:
-            pass
+            receipt["status"] = "cleanup_failed"
+            write_receipt(state_dir, receipt)
+            raise
         receipt["status"] = "stopped"
         write_receipt(state_dir, receipt)
 
@@ -250,18 +252,21 @@ def snapshot_database(
     result = _run_docker(runner, command, error="database snapshot failed")
     if engine == "sqlite":
         copied = snapshot_dir / f"{run_id}-sqlite.db"
-        copy = runner(
-            ["docker", "cp", f"{container}:/tmp/snap.db", str(copied)],
-            timeout_s=30.0,
-        )
-        if copy.returncode == 0 and copied.is_file():
-            archive = copied
-            payload = copied.read_bytes()
-        else:
-            payload = result.stdout.encode() if result.stdout else b"fake-db-snapshot"
-            archive.write_bytes(payload)
+        try:
+            copy = runner(
+                ["docker", "cp", f"{container}:/tmp/snap.db", str(copied)],
+                timeout_s=30.0,
+            )
+        except (OSError, TimeoutError) as error:
+            raise RuntimeRunError("database snapshot failed") from error
+        if copy.returncode != 0 or not copied.is_file() or copied.stat().st_size == 0:
+            raise RuntimeRunError("database snapshot failed")
+        archive = copied
+        payload = copied.read_bytes()
     else:
-        payload = result.stdout.encode() if result.stdout else b"fake-db-snapshot"
+        payload = result.stdout.encode()
+        if not payload:
+            raise RuntimeRunError("database snapshot failed")
         archive.write_bytes(payload)
     return {
         "kind": kind,
@@ -284,15 +289,24 @@ def restore_database(
     if digest != snapshot["digest"]:
         raise RuntimeRunError("database snapshot digest mismatch")
     if engine == "postgres":
+        _copy_into_container(runner, archive, container, "/tmp/snap.sql")
         _run_docker(
             runner,
-            ["docker", "exec", "-i", container, "psql", "-U", "octo", "octo"],
+            ["docker", "exec", container, "psql", "-U", "octo", "-d", "octo", "-f", "/tmp/snap.sql"],
             error="database restore failed",
         )
     elif engine == "sqlite":
+        _copy_into_container(runner, archive, container, "/tmp/snap.db")
         _run_docker(
             runner,
-            ["docker", "exec", container, "python", "-c", "print('sqlite-restore')"],
+            [
+                "docker",
+                "exec",
+                container,
+                "python",
+                "-c",
+                "from pathlib import Path; import sqlite3; Path('/data').mkdir(exist_ok=True); s=sqlite3.connect('/tmp/snap.db'); d=sqlite3.connect('/data/app.db'); s.backup(d); d.close(); s.close()",
+            ],
             error="database restore failed",
         )
     else:
@@ -359,7 +373,7 @@ def _database_service(services: list[dict[str, object]]) -> dict[str, object] | 
         if engine:
             return {
                 "engine": engine,
-                "image": image.split(":", 1)[0],
+                "image": image,
                 "service": service.get("name"),
             }
     return None
@@ -402,6 +416,48 @@ def _compose_build(repo: Path, detection: Detection) -> tuple[str, str]:
     return dockerfile, context if context != "." else "."
 
 
+def _create_internal_network(
+    runner: CommandRunner, name: str, labels: dict[str, str]
+) -> None:
+    command = ["docker", "network", "create", "--internal"]
+    for key, value in labels.items():
+        command.extend(["--label", f"{key}={value}"])
+    command.append(name)
+    _run_docker(runner, command, error="runtime network create failed")
+
+
+def _start_internal_container(
+    runner: CommandRunner,
+    *,
+    name: str,
+    image: str,
+    network: str,
+    labels: dict[str, str],
+) -> str:
+    command = [
+        "docker",
+        "run",
+        "-d",
+        "--pull=never",
+        "--name",
+        name,
+        "--network",
+        network,
+        "--memory",
+        "1g",
+        "--pids-limit",
+        "256",
+    ]
+    for key, value in labels.items():
+        command.extend(["--label", f"{key}={value}"])
+    command.append(image)
+    result = _run_docker(runner, command, error="runtime start failed")
+    container_id = result.stdout.strip()
+    if not container_id:
+        raise RuntimeRunError("runtime start failed")
+    return container_id
+
+
 def _start_database(
     runner: CommandRunner,
     name: str,
@@ -409,7 +465,7 @@ def _start_database(
     labels: dict[str, str],
     database: dict[str, object],
 ) -> None:
-    image = str(database.get("image") or "postgres")
+    image = str(database.get("image") or "postgres:16")
     command = [
         "docker",
         "run",
@@ -430,3 +486,34 @@ def _start_database(
         command.extend(["--label", f"{key}={value}"])
     command.append(image)
     _run_docker(runner, command, error="database start failed")
+
+
+def _wait_for_database(runner: CommandRunner, container: str, engine: str) -> None:
+    if engine != "postgres":
+        return
+    for _ in range(30):
+        try:
+            result = runner(
+                ["docker", "exec", container, "pg_isready", "-U", "octo"],
+                timeout_s=5.0,
+            )
+        except (OSError, TimeoutError):
+            result = None
+        if result is not None and result.returncode == 0:
+            return
+        time.sleep(0.2)
+    raise RuntimeRunError("database start failed")
+
+
+def _copy_into_container(
+    runner: CommandRunner, archive: Path, container: str, dest: str
+) -> None:
+    try:
+        copied = runner(
+            ["docker", "cp", str(archive), f"{container}:{dest}"],
+            timeout_s=30.0,
+        )
+    except (OSError, TimeoutError) as error:
+        raise RuntimeRunError("database restore failed") from error
+    if copied.returncode != 0:
+        raise RuntimeRunError("database restore failed")

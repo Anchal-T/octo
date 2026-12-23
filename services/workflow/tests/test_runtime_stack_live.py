@@ -96,6 +96,21 @@ def test_live_sqlite_backup_survives_database_kill(tmp_path):
         )
         assert restored["restored"] is True
         assert restored["digest"] == snapshot["digest"]
+        copied = subprocess.run(
+            [
+                "docker",
+                "exec",
+                name,
+                "python",
+                "-c",
+                "import sqlite3; print(sqlite3.connect('/data/app.db').execute('select v from t').fetchone()[0])",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert copied.returncode == 0
+        assert "seed-v1" in copied.stdout
     finally:
         subprocess.run(["docker", "rm", "-f", name], check=False, capture_output=True)
 
