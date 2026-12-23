@@ -61,6 +61,30 @@
 .nav__signin:focus-visible,
 .nav__cta:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
+/* Signed-in state (nav-auth.ts). The "sign in" link and the account button
+   share one grid cell, so the slot is always as big as the larger of the two
+   and swapping them moves nothing. Signed out, the empty mount stays hidden. */
+.nav__account {
+  --nav-avatar: 28px;           /* Clerk's avatar size, smaller than the "sign in" link (43 x 30) */
+  display: grid;
+  align-items: center;
+}
+.nav__account > * { grid-area: 1 / 1; }
+.nav__user {
+  justify-self: end;            /* keeps the 20px gap to the button */
+  width: var(--nav-avatar);
+  height: var(--nav-avatar);
+  border-radius: var(--radius-pill);
+  visibility: hidden;
+}
+.nav__account[data-auth="signed-in"] .nav__signin { visibility: hidden; }
+.nav__account[data-auth="signed-in"] .nav__user {
+  visibility: visible;
+  background: var(--tint);      /* placeholder circle until the picture arrives */
+}
+.nav__user .cl-userButtonAvatarBox { width: var(--nav-avatar); height: var(--nav-avatar); }
+.nav__user .cl-userButtonTrigger:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
 /* Under the hairline: two small bracket labels at the inset edges. */
 .nav__status {
   display: flex;
