@@ -88,7 +88,8 @@ Some notes predate these. These win:
 - **GitHub events** arrive by polling, not webhooks.
 - **Parked/resumed run state** is read from Restate's journal, not a separate table.
 - **Models are used through APIs** (decided 2026-10-25), not self-hosted as the main path.
-  Starting candidates per role (not final; Anchal decides later; strictly free, no paid credit):
+  Starting candidates per role (not final; Anchal decides later; strictly free, no paid credit,
+  except Neon AI Gateway credits for free-priced models, see the Neon bullet below):
 
   | Role | Model | Provider |
   |---|---|---|
@@ -136,7 +137,8 @@ Some notes predate these. These win:
     trial terms say "evaluation and prototyping"; check them before using NIM for
     live PRs.
 - **Free models only in the initial phase**: free API tiers (and free GPUs if ever
-  needed). Paid APIs may be considered later, only when Anchal says so. Keep the
+  needed), except Neon AI Gateway credits for free-priced models (Neon bullet
+  below). Other paid APIs may be considered later, only when Anchal says so. Keep the
   model layer provider-agnostic so switching is a config change.
 - **Provider pools (2026-12-12):** Groq remains the default pool for all current
   roles when no pool selectors are set. `TRIAGER_POOL`, `REPRODUCER_POOL`,
@@ -145,12 +147,26 @@ Some notes predate these. These win:
   existing `GROQ_*` settings and Groq request identity. Additional pools are
   declared in TOML via `MODEL_POOLS_FILE`; TOML contains key environment-variable
   names only (`key_env`), never key values. Optional `rpm`, `rpd`, `tpm`, and
-  `tpd` limits are not enforced when omitted. `MODELS_FREE_HOSTS` defaults to
-  Groq only, and each pool's key is sent only to that pool's HTTPS host. Do not
-  add automatic pool/model failover. OpenRouter model ids must end in `:free`;
+  `tpd` limits are not enforced when omitted. `MODELS_ALLOWED_HOSTS` (alias
+  `MODELS_FREE_HOSTS`) defaults to Groq only, and each pool's key is sent only
+  to that pool's HTTPS host. Do not add automatic pool/model failover.
+  OpenRouter model ids must end in `:free`;
   its initial reset timezone is UTC and has not been verified. Supply
   `GROQ_API_KEY` only when a role uses Groq, and expose other pool keys through
-  `MODEL_POOLS_ENV_FILE` or the service environment.
+  `MODEL_POOLS_ENV_FILE` or the service environment. In Compose, a key in
+  `MODEL_POOLS_ENV_FILE` wins over the shell or `.env`; a new pool's `key_env`
+  comes from the shell or `.env` only once listed in
+  `deploy/model-pool-key-names.env`.
+- **Neon AI Gateway (2026-12-23):** Anchal approved using paid Neon AI Gateway
+  credits through an external `neon` pool (example:
+  `deploy/model-pools.neon.example.toml`; key in `NEON_AI_GATEWAY_TOKEN`). Roles
+  pin free-priced (cost 0) models only: `deepseek-v4-1-flash-1017` for all four
+  roles, with `gemini-helium` allowlisted as a config switch. Neon can price a
+  free model later and then draws down credits, so check
+  https://neon.com/models.json before eval runs and keep the pool's `tpd` cap.
+  `MODELS_ALLOWED_HOSTS` (deprecated alias `MODELS_FREE_HOSTS`; set only one)
+  lists allowed model hosts and includes Neon's gateway host. No automatic
+  pool/model failover still applies.
 - **Commit-DAG validity** has been prototyped: facts carry `valid_from_commit`, a
   `fact_closures` table has one row per closing commit, the ancestor set is
   computed in Python, and merges also diff against their second parent. XTDB

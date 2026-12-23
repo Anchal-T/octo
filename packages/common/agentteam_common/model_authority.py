@@ -9,8 +9,13 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from agentteam_contracts import Sampling
+
 if TYPE_CHECKING:
     from .settings import Settings
+
+# Response adapters a pool may name; the workflow's adapter registry must match.
+POOL_ADAPTERS = frozenset({"groq", "neon", "openai", "openrouter"})
 
 
 @dataclass(frozen=True)
@@ -26,6 +31,9 @@ class Pool:
     tpd: int | None = None
     extra_fields: Mapping[str, Any] = field(default_factory=dict)
     adapter: str = "openai"
+    # Model id -> sampling fields the provider rejects for that model; they
+    # are left out of the request body and its identity hash.
+    omit_sampling: Mapping[str, frozenset[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -72,6 +80,11 @@ _ROLE_PROFILES = {
 }
 _ROLE_FIELDS = tuple(field.name for field in fields(Pin) if field.name != "role")
 _GROQ_FIELDS = ("base_url", "reset_tz", "rpm", "tpm", "rpd", "tpd")
+# `max_tokens` is never omittable: the ledger and role caps depend on it.
+_OMITTABLE_SAMPLING = frozenset(Sampling.model_fields) - {"max_tokens"}
+# `MODELS_FREE_HOSTS` is the deprecated name of `MODELS_ALLOWED_HOSTS`; it is
+# still read (deploy/compose.p1-live.yaml and older setups set it).
+_HOSTS_ENV_HINT = "MODELS_ALLOWED_HOSTS (or deprecated MODELS_FREE_HOSTS)"
 
 
 def _env_value(
@@ -103,14 +116,38 @@ def model_settings_from_env() -> dict[str, Any]:
             empty_uses_default=empty_uses_default,
         )
     overrides["groq_base_url"] = overrides["groq_base_url"].rstrip("/")
-    free_hosts = os.getenv("MODELS_FREE_HOSTS", GROQ_ORIGIN)
-    if empty_uses_default and not free_hosts:
-        free_hosts = GROQ_ORIGIN
-    overrides["models_free_hosts"] = tuple(
-        host.strip().rstrip("/") for host in free_hosts.split(",") if host.strip()
+    overrides["models_allowed_hosts"] = _allowed_hosts(
+        empty_uses_default=empty_uses_default
     )
     overrides["model_pools_file"] = os.getenv("MODEL_POOLS_FILE") or None
     return overrides
+
+
+def _host_list(value: str) -> tuple[str, ...]:
+    return tuple(host.strip().rstrip("/") for host in value.split(",") if host.strip())
+
+
+def _allowed_hosts(*, empty_uses_default: bool) -> tuple[str, ...]:
+    """Model hosts from `MODELS_ALLOWED_HOSTS`, else `MODELS_FREE_HOSTS`.
+
+    A non-empty `MODELS_ALLOWED_HOSTS` wins. Otherwise the deprecated
+    `MODELS_FREE_HOSTS` applies with its original defaults (Groq only when
+    unset, and also when empty under the compose profile). Both non-empty
+    with different hosts is a configuration error.
+    """
+    allowed = os.getenv("MODELS_ALLOWED_HOSTS", "")
+    deprecated = os.getenv("MODELS_FREE_HOSTS")
+    if allowed:
+        hosts = _host_list(allowed)
+        if deprecated and set(_host_list(deprecated)) != set(hosts):
+            raise ValueError(
+                "MODELS_ALLOWED_HOSTS and its deprecated alias MODELS_FREE_HOSTS "
+                "are both set but differ; set only MODELS_ALLOWED_HOSTS"
+            )
+        return hosts
+    if deprecated is None or (empty_uses_default and not deprecated):
+        deprecated = GROQ_ORIGIN
+    return _host_list(deprecated)
 
 
 def _external_pools(path: str | None) -> dict[str, Pool]:
@@ -143,6 +180,7 @@ def _external_pools(path: str | None) -> dict[str, Pool]:
             raise ValueError(
                 f"pool {name!r} allowed_models must be a non-empty string array"
             )
+        omit_sampling = _omit_sampling(name, config.get("omit_sampling", {}), model_ids)
         if not isinstance(extra_fields, dict):
             raise TypeError(f"pool {name!r} extra_fields must be a TOML table")
         reserved_fields = {
@@ -194,9 +232,38 @@ def _external_pools(path: str | None) -> dict[str, Pool]:
             tpd=_optional_limit(config, "tpd"),
             extra_fields=extra_fields,
             adapter=str(adapter),
+            omit_sampling=omit_sampling,
         )
         pools[name] = pool
     return pools
+
+
+def _omit_sampling(
+    name: str, raw: Any, model_ids: list[str]
+) -> dict[str, frozenset[str]]:
+    if not isinstance(raw, dict):
+        raise TypeError(f"pool {name!r} omit_sampling must be a TOML table")
+    omit: dict[str, frozenset[str]] = {}
+    for model_id, sampling_fields in raw.items():
+        if model_id not in model_ids:
+            raise ValueError(
+                f"pool {name!r} omit_sampling model {model_id!r} "
+                "must be listed in allowed_models"
+            )
+        if (
+            not isinstance(sampling_fields, list)
+            or not sampling_fields
+            or any(
+                not isinstance(field_name, str) or field_name not in _OMITTABLE_SAMPLING
+                for field_name in sampling_fields
+            )
+        ):
+            raise ValueError(
+                f"pool {name!r} omit_sampling for {model_id!r} must be a non-empty "
+                f"array drawn from {', '.join(sorted(_OMITTABLE_SAMPLING))}"
+            )
+        omit[model_id] = frozenset(sampling_fields)
+    return omit
 
 
 def _optional_limit(config: dict[str, Any], key: str) -> int | None:
@@ -281,7 +348,7 @@ class ModelAuthority:
                 and bool(base.hostname)
                 and not base.username
                 and not base.password
-                and origin in settings.models_free_hosts
+                and origin in settings.models_allowed_hosts
                 and not base.query
                 and not base.fragment
             )
@@ -289,13 +356,13 @@ class ModelAuthority:
                 valid = valid and origin == GROQ_ORIGIN
                 if not valid:
                     raise ValueError(
-                        "GROQ_BASE_URL must be a Groq HTTPS host in MODELS_FREE_HOSTS"
+                        f"GROQ_BASE_URL must be a Groq HTTPS host in {_HOSTS_ENV_HINT}"
                     )
             elif not valid:
                 raise ValueError(
-                    f"pool {name!r} base_url must use an HTTPS host in MODELS_FREE_HOSTS"
+                    f"pool {name!r} base_url must use an HTTPS host in {_HOSTS_ENV_HINT}"
                 )
-            if pool.adapter not in {"groq", "openai", "openrouter"}:
+            if pool.adapter not in POOL_ADAPTERS:
                 raise ValueError(f"pool {name!r} uses an unsupported adapter")
             if not pool.allowed_models:
                 raise ValueError(f"pool {name!r} must allow at least one model id")

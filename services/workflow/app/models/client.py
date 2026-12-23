@@ -306,6 +306,7 @@ class ModelClient:
                 finished = self._now()
                 body = _json_object(response)
                 quota = adapter.quota(body, response, finished)
+                terminal = adapter.terminal_failure(body, response)
             except Exception:  # noqa: BLE001 — settle any failure after reservation.
                 return self._fail_reserved(
                     request,
@@ -345,6 +346,26 @@ class ModelClient:
                     scope=quota[1],
                 )
                 return outcome
+
+            if terminal is not None:
+                # A provider block that no wait clears (e.g. no credits): fail
+                # now instead of throttling. The `blocked` attempt is counted
+                # against the pool like a throttle but never replayed, so once
+                # the account is fixed the next call reaches the provider again.
+                return self._fail_reserved(
+                    request,
+                    request_id,
+                    pin,
+                    retry_count,
+                    ordinal,
+                    overall_started,
+                    started,
+                    error_code=terminal.error_code,
+                    reason=terminal.reason,
+                    http_status=status,
+                    state="blocked",
+                    decision="blocked",
+                )
 
             if status in (429, 503):
                 retry_after_raw, retry_after = adapter.retry_after(
@@ -589,8 +610,14 @@ class ModelClient:
                 tokens_out=tokens_out,
                 http_status=status,
             )
+            # Strict mode always settles complete reported usage. In the default
+            # mode only external pools do, so their `tpd` cap guards real spend
+            # (reasoning tokens are part of completion_tokens); the built-in
+            # Groq pool keeps its frozen P1 estimate-only accounting.
             token_charge = (
-                _reported_token_charge(body, tokens_in, tokens_out) if strict else None
+                _reported_token_charge(body, tokens_in, tokens_out)
+                if strict or pool.pool != "groq"
+                else None
             )
             decision = (
                 "usage_over_reservation"
@@ -712,6 +739,8 @@ class ModelClient:
         error_code: str,
         reason: str,
         http_status: int | None = None,
+        state: str = "failed",
+        decision: str | None = None,
     ) -> ModelOutcome:
         finished = self._now()
         outcome = self._result(
@@ -726,16 +755,18 @@ class ModelClient:
             error_code=error_code,
             reason=reason,
         )
-        self._finish(
-            outcome,
-            retry_ordinal,
-            "failed",
-            role=request.role,
-            decision=(
+        if decision is None:
+            decision = (
                 "outcome_unknown"
                 if error_code == "provider_outcome_unknown"
                 else "failed"
-            ),
+            )
+        self._finish(
+            outcome,
+            retry_ordinal,
+            state,
+            role=request.role,
+            decision=decision,
             started=attempt_started,
             finished=finished,
             http_status=http_status,
@@ -837,8 +868,12 @@ class ModelClient:
         self._record_without_attempt(
             outcome,
             role=request.role,
-            decision="quota_exhausted",
-            retry_at_source="config",
+            decision=(
+                "provider_block"
+                if reservation.retry_at_source == "ledger"
+                else "quota_exhausted"
+            ),
+            retry_at_source=reservation.retry_at_source or "config",
             retry_at=reservation.retry_at,
             scope=reservation.scope,
         )
@@ -1003,6 +1038,11 @@ def _payload_identity(
 ) -> tuple[str, dict[str, Any], str, int]:
     sampling = request.sampling.model_dump(mode="json", exclude_none=True)
     sampling["max_tokens"] = sampling.get("max_tokens") or pin.max_tokens
+    if pool is not None:
+        # Fields the pinned model rejects are dropped here, so the stored
+        # sampling, the identity hash and the sent body all match.
+        for field_name in pool.omit_sampling.get(pin.model, ()):
+            sampling.pop(field_name, None)
     prompt_payload: dict[str, Any] = {"messages": request.messages}
     if request.tools is not None:
         prompt_payload["tools"] = request.tools
@@ -1057,6 +1097,20 @@ def _completion_fields(
     if not isinstance(usage, dict):
         return None
     content = message.get("content")
+    if isinstance(content, list):
+        # OpenAI-compatible gateways may return content as typed blocks. Join
+        # the `text` blocks and ignore other block types; a `text` block whose
+        # `text` is not a string makes the response invalid.
+        if any(
+            not isinstance(block, dict)
+            or (block.get("type") == "text" and not isinstance(block.get("text"), str))
+            for block in content
+        ):
+            return None
+        text = "".join(
+            block["text"] for block in content if block.get("type") == "text"
+        )
+        content = text or None
     if content is not None and not isinstance(content, str):
         return None
     tool_calls = message.get("tool_calls") or []
