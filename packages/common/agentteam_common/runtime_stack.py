@@ -9,13 +9,16 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
+import shlex
+import subprocess
 import tempfile
 import time
+import tomllib
 from pathlib import Path
 
 import yaml
 
-from .detect_repo import Detection, detect_repository
+from .detect_repo import Detection, _port_numbers, detect_repository
 from .manifest import compile_manifest, manifest_digest
 from .manifest_approval import ApprovalStore
 from .runtime_run import (
@@ -29,6 +32,7 @@ from .runtime_run import (
     _remove_owned,
     _require_cached_bases,
     _run_docker,
+    reconcile_owned_runtime,
 )
 from .runtime_state import write_receipt
 from .runtime_supervisor import _sidecar_probe
@@ -39,10 +43,13 @@ _DB_ENGINES = {
     "mysql": "mysql",
     "mariadb": "mysql",
 }
+_SNAPSHOT_ENGINES = frozenset({"sqlite", "postgres"})
 _PACKAGE_BASE = {
     "python": "python:3.12-slim",
     "node": "node:22-alpine",
 }
+_PYTHON_ENTRY_FILES = ("app.py", "main.py", "server.py", "wsgi.py", "asgi.py")
+_DIRECTORY_LISTING = "Directory listing for"
 
 
 class StackPlanError(ValueError):
@@ -64,7 +71,8 @@ def compile_stack_plan(
     digest: str,
     approvals: ApprovalStore,
 ) -> dict[str, object]:
-    detection = detect_repository(path)
+    repo = Path(path)
+    detection = detect_repository(repo)
     manifest = compile_manifest(detection, app_id=app_id, repo_id=repo_id)
     if manifest_digest(manifest) != digest:
         raise StackPlanError("manifest digest mismatch")
@@ -72,16 +80,22 @@ def compile_stack_plan(
         raise StackPlanError("manifest revision is not approved")
     refuse_release_image_as_source_build(detection)
     blocking = list(manifest.conflicts)
-    if detection.compose_builds and _only_database_images(Path(path), detection):
+    if detection.compose_builds and _only_database_images(repo, detection):
         blocking = [code for code in blocking if code != "image_only_service"]
     if blocking:
         raise StackPlanError(
             "unsupported runtime plan: detection conflicts are present"
         )
-    services = _compose_services(Path(path), detection)
+    services = _compose_services(repo, detection)
     database = _database_service(services)
+    if database and str(database["engine"]) not in _SNAPSHOT_ENGINES:
+        raise StackPlanError(
+            "unsupported runtime plan: "
+            f"{database['engine']} snapshots support only sqlite and postgres"
+        )
+    app_service = _app_service(services) if detection.compose_builds else None
     if detection.compose_builds:
-        dockerfile, context = _compose_build(Path(path), detection)
+        dockerfile, context = _compose_build(repo, detection)
         recipe = "compose"
         package_runtime = None
         source_build = True
@@ -93,10 +107,11 @@ def compile_stack_plan(
     elif manifest.recipe in {"python", "node"}:
         dockerfile, context = "", manifest.root or "."
         recipe = manifest.recipe
-        package_runtime = _package_runtime(Path(path), manifest.recipe)
+        package_runtime = _package_runtime(repo, manifest.recipe)
         source_build = True
     else:
         raise StackPlanError("unsupported runtime plan: no source recipe")
+    container_port = _container_port(repo, app_service, dockerfile, recipe)
     return {
         "schema_version": 1,
         "app_id": app_id,
@@ -111,6 +126,8 @@ def compile_stack_plan(
         "database": database,
         "package_runtime": package_runtime,
         "ports": list(manifest.ports),
+        "container_port": container_port,
+        "app_service": None if app_service is None else app_service.get("name"),
     }
 
 
@@ -129,6 +146,10 @@ def supervise_stack(
         path, app_id=app_id, repo_id=repo_id, digest=digest, approvals=approvals
     )
     runner = docker_runner or _docker
+    state_dir = approvals.root / ".runtime"
+    reconcile_owned_runtime(
+        app_id=app_id, state_dir=state_dir, docker_runner=runner
+    )
     run_id = secrets.token_hex(8)
     labels = {
         "agentteam.app_id": app_id,
@@ -138,7 +159,6 @@ def supervise_stack(
     network = f"agentteam-{run_id}"
     container = f"agentteam-{run_id}"
     db_name = f"agentteam-db-{run_id}"
-    state_dir = approvals.root / ".runtime"
     receipt = {
         "schema_version": 1,
         "app_id": app_id,
@@ -155,6 +175,15 @@ def supervise_stack(
         with tempfile.TemporaryDirectory(prefix="agentteam-stack-") as raw:
             tree = Path(raw)
             _export_commit(path, str(plan["source_sha"]), tree)
+            detection = detect_repository(path)
+            services = _compose_services(tree, detection)
+            app_service = _service_named(services, plan.get("app_service"))
+            database_service = _service_named(
+                services,
+                None if not plan["database"] else plan["database"].get("service"),
+            )
+            if plan["recipe"] == "node":
+                _install_node_dependencies(tree, plan["package_runtime"] or {})
             dockerfile = _prepare_dockerfile(tree, plan)
             _require_cached_bases(runner, dockerfile)
             image_id = _build_image(
@@ -167,30 +196,49 @@ def supervise_stack(
             )
             _create_internal_network(runner, network, labels)
             db_snapshot = None
+            db_user = "octo"
+            db_database = "octo"
             if plan["database"]:
-                _start_database(runner, db_name, network, labels, plan["database"])
-                _wait_for_database(runner, db_name, str(plan["database"]["engine"]))
+                db_env = _service_environment(tree, database_service)
+                db_user = db_env.get("POSTGRES_USER", "octo")
+                db_database = db_env.get("POSTGRES_DB", "octo")
+                _start_database(
+                    runner,
+                    db_name,
+                    network,
+                    labels,
+                    plan["database"],
+                    service=database_service,
+                    tree=tree,
+                )
+                _wait_for_database(
+                    runner, db_name, str(plan["database"]["engine"]), user=db_user
+                )
                 db_snapshot = snapshot_database(
                     runner,
                     engine=str(plan["database"]["engine"]),
                     container=db_name,
                     snapshot_dir=snapshot_dir,
                     run_id=run_id,
+                    user=db_user,
+                    database=db_database,
                 )
-            port = int((plan["ports"] or [8080])[0])
+            port = int(plan["container_port"])
             container_id = _start_internal_container(
                 runner,
                 name=container,
                 image=image_id,
                 network=network,
                 labels=labels,
+                service=app_service,
+                tree=tree,
             )
             probe = (
                 http_probe(container, port)
                 if http_probe
                 else _sidecar_probe(runner, container_id, port)
             )
-            if not probe.get("ok"):
+            if _directory_listing(probe) or not probe.get("ok"):
                 raise RuntimeRunError("runtime probe failed")
             return {
                 "schema_version": 1,
@@ -200,6 +248,7 @@ def supervise_stack(
                 "recipe": plan["recipe"],
                 "image_id": image_id,
                 "container_id": container_id,
+                "container_port": port,
                 "database": {
                     **(plan["database"] or {"engine": None}),
                     "snapshot_kind": None
@@ -232,6 +281,8 @@ def snapshot_database(
     container: str,
     snapshot_dir: Path,
     run_id: str,
+    user: str = "octo",
+    database: str = "octo",
 ) -> dict[str, object]:
     archive = snapshot_dir / f"{run_id}-{engine}.dump"
     if engine == "sqlite":
@@ -245,7 +296,7 @@ def snapshot_database(
         ]
         kind = "sqlite-backup"
     elif engine == "postgres":
-        command = ["docker", "exec", container, "pg_dump", "-U", "octo", "octo"]
+        command = ["docker", "exec", container, "pg_dump", "-U", user, database]
         kind = "pg_dump"
     else:
         raise RuntimeRunError("unsupported database engine")
@@ -281,6 +332,8 @@ def restore_database(
     engine: str,
     container: str,
     snapshot: dict[str, object],
+    user: str = "octo",
+    database: str = "octo",
 ) -> dict[str, object]:
     archive = Path(str(snapshot["archive"]))
     if not archive.is_file():
@@ -292,7 +345,18 @@ def restore_database(
         _copy_into_container(runner, archive, container, "/tmp/snap.sql")
         _run_docker(
             runner,
-            ["docker", "exec", container, "psql", "-U", "octo", "-d", "octo", "-f", "/tmp/snap.sql"],
+            [
+                "docker",
+                "exec",
+                container,
+                "psql",
+                "-U",
+                user,
+                "-d",
+                database,
+                "-f",
+                "/tmp/snap.sql",
+            ],
             error="database restore failed",
         )
     elif engine == "sqlite":
@@ -326,7 +390,13 @@ def _prepare_dockerfile(tree: Path, plan: dict[str, object]) -> Path:
     runtime = plan["package_runtime"] or {}
     recipe = str(plan["recipe"])
     base = _PACKAGE_BASE[recipe]
-    start = runtime.get("start_argv") or ["python", "-m", "http.server", "8080"]
+    start = runtime.get("start_argv")
+    if not isinstance(start, list) or not start:
+        raise StackPlanError("unsupported runtime plan: package start command is missing")
+    if any(token == "http.server" for token in start):
+        raise StackPlanError(
+            "unsupported runtime plan: python -m http.server is not an app entry point"
+        )
     dockerfile = tree / "Dockerfile.octo-package"
     dockerfile.write_text(
         f"FROM {base}\nWORKDIR /app\nCOPY . .\n"
@@ -337,23 +407,115 @@ def _prepare_dockerfile(tree: Path, plan: dict[str, object]) -> Path:
 
 def _package_runtime(repo: Path, recipe: str) -> dict[str, object]:
     if recipe == "node":
-        package = json.loads((repo / "package.json").read_text(encoding="utf-8"))
-        scripts = package.get("scripts") if isinstance(package, dict) else {}
-        if isinstance(scripts, dict) and scripts.get("start"):
-            start = ["npm", "start"]
-        else:
-            start = ["node", "server.js"]
-        return {"base": _PACKAGE_BASE["node"], "start_argv": start}
+        return _node_runtime(repo)
+    start = _python_start_argv(repo)
+    return {"base": _PACKAGE_BASE["python"], "start_argv": start}
+
+
+def _node_runtime(repo: Path) -> dict[str, object]:
+    package_path = repo / "package.json"
+    try:
+        package = json.loads(package_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise StackPlanError(
+            "unsupported runtime plan: package.json is unreadable"
+        ) from error
+    if not isinstance(package, dict):
+        raise StackPlanError("unsupported runtime plan: package.json is unreadable")
+    scripts = package.get("scripts") if isinstance(package.get("scripts"), dict) else {}
+    if isinstance(scripts, dict) and scripts.get("start"):
+        start = ["npm", "start"]
+    elif (repo / "server.js").is_file():
+        start = ["node", "server.js"]
+    else:
+        raise StackPlanError(
+            "unsupported runtime plan: node package has no start script or server.js"
+        )
+    dependencies = package.get("dependencies")
+    optional = package.get("optionalDependencies")
+    needs_install = bool(dependencies) or bool(optional)
+    install_argv: list[str] | None = None
+    if needs_install:
+        if (repo / "yarn.lock").is_file() and not (repo / "package-lock.json").is_file():
+            raise StackPlanError(
+                "unsupported runtime plan: yarn.lock is present without package-lock.json"
+            )
+        if (repo / "pnpm-lock.yaml").is_file() and not (
+            repo / "package-lock.json"
+        ).is_file():
+            raise StackPlanError(
+                "unsupported runtime plan: pnpm-lock.yaml is present without package-lock.json"
+            )
+        install_argv = (
+            ["npm", "ci", "--omit=dev"]
+            if (repo / "package-lock.json").is_file()
+            else ["npm", "install", "--omit=dev"]
+        )
     return {
-        "base": _PACKAGE_BASE["python"],
-        "start_argv": ["python", "-m", "http.server", "8080"],
+        "base": _PACKAGE_BASE["node"],
+        "start_argv": start,
+        "install_argv": install_argv,
+        "evidence": "package.json",
     }
+
+
+def _python_start_argv(repo: Path) -> list[str]:
+    for name in _PYTHON_ENTRY_FILES:
+        if (repo / name).is_file():
+            return ["python", name]
+    pyproject = repo / "pyproject.toml"
+    if pyproject.is_file():
+        try:
+            data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError) as error:
+            raise StackPlanError(
+                "unsupported runtime plan: pyproject.toml is unreadable"
+            ) from error
+        scripts = {}
+        project = data.get("project")
+        if isinstance(project, dict) and isinstance(project.get("scripts"), dict):
+            scripts = project["scripts"]
+        for target in scripts.values():
+            module = str(target).split(":", 1)[0]
+            candidate = repo / (module.replace(".", "/") + ".py")
+            package_init = repo / module.replace(".", "/") / "__init__.py"
+            if candidate.is_file():
+                return ["python", str(candidate.relative_to(repo))]
+            if package_init.is_file():
+                return ["python", "-m", module]
+    raise StackPlanError(
+        "unsupported runtime plan: python package has no application entry point"
+    )
+
+
+def _install_node_dependencies(tree: Path, runtime: dict[str, object]) -> None:
+    install = runtime.get("install_argv")
+    if not install:
+        return
+    if (tree / "node_modules").is_dir():
+        return
+    try:
+        result = subprocess.run(
+            list(install),
+            cwd=tree,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=180.0,
+        )
+    except (OSError, TimeoutError, subprocess.TimeoutExpired) as error:
+        raise RuntimeRunError("node dependency install failed") from error
+    if result.returncode != 0 or not (tree / "node_modules").is_dir():
+        raise RuntimeRunError("node dependency install failed")
 
 
 def _compose_services(repo: Path, detection: Detection) -> list[dict[str, object]]:
     services: list[dict[str, object]] = []
     for item in detection.compose_files:
-        text = (repo / item.path).read_text(encoding="utf-8")
+        compose_path = repo / item.path
+        if not compose_path.is_file():
+            continue
+        text = compose_path.read_text(encoding="utf-8")
         for document in yaml.safe_load_all(text):
             if not isinstance(document, dict):
                 continue
@@ -376,6 +538,24 @@ def _database_service(services: list[dict[str, object]]) -> dict[str, object] | 
                 "image": image,
                 "service": service.get("name"),
             }
+    return None
+
+
+def _app_service(services: list[dict[str, object]]) -> dict[str, object] | None:
+    builds = [item for item in services if item.get("build")]
+    if len(builds) != 1:
+        return None
+    return builds[0]
+
+
+def _service_named(
+    services: list[dict[str, object]], name: object
+) -> dict[str, object] | None:
+    if not isinstance(name, str) or not name:
+        return None
+    for service in services:
+        if service.get("name") == name:
+            return service
     return None
 
 
@@ -416,6 +596,44 @@ def _compose_build(repo: Path, detection: Detection) -> tuple[str, str]:
     return dockerfile, context if context != "." else "."
 
 
+def _container_port(
+    repo: Path,
+    app_service: dict[str, object] | None,
+    dockerfile: str,
+    recipe: str,
+) -> int:
+    if app_service is not None:
+        ports = _service_container_ports(app_service.get("ports"))
+        if ports:
+            return ports[0]
+    if dockerfile:
+        exposed = _dockerfile_expose(repo / dockerfile)
+        if exposed:
+            return exposed[0]
+    if recipe in {"python", "node"}:
+        return 8080
+    return 8080
+
+
+def _service_container_ports(value: object) -> list[int]:
+    return _port_numbers(value)
+
+
+def _dockerfile_expose(path: Path) -> list[int]:
+    if not path.is_file():
+        return []
+    ports: list[int] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped.upper().startswith("EXPOSE "):
+            continue
+        for token in stripped.split()[1:]:
+            spec = token.split("/", 1)[0]
+            if spec.isdigit():
+                ports.append(int(spec))
+    return ports
+
+
 def _create_internal_network(
     runner: CommandRunner, name: str, labels: dict[str, str]
 ) -> None:
@@ -433,6 +651,8 @@ def _start_internal_container(
     image: str,
     network: str,
     labels: dict[str, str],
+    service: dict[str, object] | None = None,
+    tree: Path | None = None,
 ) -> str:
     command = [
         "docker",
@@ -448,9 +668,11 @@ def _start_internal_container(
         "--pids-limit",
         "256",
     ]
+    command.extend(_runtime_flags(tree, service, network_alias=True))
     for key, value in labels.items():
         command.extend(["--label", f"{key}={value}"])
     command.append(image)
+    command.extend(_service_command(service))
     result = _run_docker(runner, command, error="runtime start failed")
     container_id = result.stdout.strip()
     if not container_id:
@@ -464,6 +686,9 @@ def _start_database(
     network: str,
     labels: dict[str, str],
     database: dict[str, object],
+    *,
+    service: dict[str, object] | None = None,
+    tree: Path | None = None,
 ) -> None:
     image = str(database.get("image") or "postgres:16")
     command = [
@@ -475,26 +700,123 @@ def _start_database(
         name,
         "--network",
         network,
-        "-e",
-        "POSTGRES_USER=octo",
-        "-e",
-        "POSTGRES_PASSWORD=octo",
-        "-e",
-        "POSTGRES_DB=octo",
     ]
+    env = _service_environment(tree, service)
+    if "POSTGRES_USER" not in env:
+        command.extend(["-e", "POSTGRES_USER=octo"])
+    if "POSTGRES_PASSWORD" not in env:
+        command.extend(["-e", "POSTGRES_PASSWORD=octo"])
+    if "POSTGRES_DB" not in env:
+        command.extend(["-e", "POSTGRES_DB=octo"])
+    command.extend(_runtime_flags(tree, service, network_alias=True))
+    alias = str(database.get("service") or "")
+    if alias and (service is None or service.get("name") != alias):
+        command.extend(["--network-alias", alias])
     for key, value in labels.items():
         command.extend(["--label", f"{key}={value}"])
     command.append(image)
+    command.extend(_service_command(service))
     _run_docker(runner, command, error="database start failed")
 
 
-def _wait_for_database(runner: CommandRunner, container: str, engine: str) -> None:
+def _runtime_flags(
+    tree: Path | None,
+    service: dict[str, object] | None,
+    *,
+    network_alias: bool,
+) -> list[str]:
+    if service is None:
+        return []
+    flags: list[str] = []
+    alias = str(service.get("name") or "")
+    if network_alias and alias:
+        flags.extend(["--network-alias", alias])
+        flags.extend(["--hostname", alias])
+    for key, value in _service_environment(tree, service).items():
+        flags.extend(["-e", f"{key}={value}"])
+    if tree is not None:
+        for env_file in _service_env_files(tree, service):
+            flags.extend(["--env-file", str(env_file)])
+    return flags
+
+
+def _service_environment(
+    tree: Path | None, service: dict[str, object] | None
+) -> dict[str, str]:
+    del tree
+    if service is None:
+        return {}
+    raw = service.get("environment")
+    env: dict[str, str] = {}
+    if isinstance(raw, dict):
+        for key, value in raw.items():
+            if value is None:
+                continue
+            env[str(key)] = str(value)
+    elif isinstance(raw, list):
+        for item in raw:
+            text = str(item)
+            if "=" not in text:
+                continue
+            key, value = text.split("=", 1)
+            env[key] = value
+    return env
+
+
+def _service_env_files(tree: Path, service: dict[str, object]) -> list[Path]:
+    raw = service.get("env_file")
+    entries: list[object]
+    if raw is None:
+        return []
+    if isinstance(raw, list):
+        entries = raw
+    else:
+        entries = [raw]
+    compose_dir = (tree / str(service.get("compose") or ".")).parent
+    files: list[Path] = []
+    for entry in entries:
+        required = True
+        if isinstance(entry, dict):
+            relative = str(entry.get("path") or "")
+            required = bool(entry.get("required", True))
+        else:
+            relative = str(entry)
+        if not relative:
+            continue
+        candidate = (compose_dir / relative).resolve()
+        try:
+            candidate.relative_to(tree.resolve())
+        except ValueError as error:
+            raise RuntimeRunError("compose env_file escapes the source tree") from error
+        if candidate.is_file():
+            files.append(candidate)
+        elif required:
+            raise RuntimeRunError("compose env_file is missing")
+    return files
+
+
+def _service_command(service: dict[str, object] | None) -> list[str]:
+    if service is None or "command" not in service:
+        return []
+    raw = service.get("command")
+    if raw is None:
+        return []
+    if isinstance(raw, list):
+        return [str(item) for item in raw]
+    if isinstance(raw, str):
+        return shlex.split(raw)
+    raise RuntimeRunError("compose command is invalid")
+
+
+def _wait_for_database(
+    runner: CommandRunner, container: str, engine: str, *, user: str = "octo"
+) -> None:
     if engine != "postgres":
         return
     for _ in range(30):
         try:
             result = runner(
-                ["docker", "exec", container, "pg_isready", "-U", "octo"],
+                ["docker", "exec", container, "pg_isready", "-U", user],
                 timeout_s=5.0,
             )
         except (OSError, TimeoutError):
@@ -517,3 +839,9 @@ def _copy_into_container(
         raise RuntimeRunError("database restore failed") from error
     if copied.returncode != 0:
         raise RuntimeRunError("database restore failed")
+
+
+def _directory_listing(probe: dict[str, object]) -> bool:
+    body = str(probe.get("body") or "")
+    return _DIRECTORY_LISTING in body
+

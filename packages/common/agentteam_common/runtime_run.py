@@ -161,6 +161,9 @@ def reconcile_owned_runtime(
             container=str(receipt.get("container") or f"agentteam-{run_id}"),
             network=str(receipt.get("network") or f"agentteam-{run_id}"),
         )
+        database = receipt.get("database")
+        if isinstance(database, str) and database:
+            _remove_owned(runner, ["docker", "rm", "-f", database])
         receipt["status"] = "reconciled"
         write_receipt(state_dir, receipt)
         cleaned.append(run_id)
