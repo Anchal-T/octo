@@ -6,8 +6,35 @@ The design lives in Figma: [octo landing, full page and hero animation storyboar
 
 ## Pages
 
-- **`/`** (`index.html`): the landing page. Every made-up app, repo and screen on it is sample data and is labelled as such.
-- **`/sign-in/`** (`sign-in/index.html`): a placeholder that says sign-in isn't open yet. Clerk will own this route; every "look after my app" and "sign in" link points here.
+- **`/`** (`index.html`): the landing page. Every made-up app, repo and screen on it is sample data and is labelled as such. Its "look after my app" and "sign in" links start the Clerk flow (sign in or sign up); for signed-in visitors the nav shows their account button.
+- **`/sign-in/`** (`sign-in/index.html`): sign in with Clerk.
+- **`/sign-up/`** (`sign-up/index.html`): create an account with Clerk.
+- **`/connect/`** (`connect/index.html`): where people land after signing in or up. It names the next step, connecting the app's repo, and says plainly that this isn't open yet.
+
+## Sign-in (Clerk)
+
+Accounts use [Clerk](https://clerk.com), on the development instance of the Clerk application "octo". People can sign in or sign up with an email code, a password, Google or GitHub. Everything runs in the browser; there are no server routes.
+
+- **`/sign-in/` and `/sign-up/`** mount Clerk's prebuilt sign-in and sign-up components, themed to look like octo. After either one, Clerk sends people to `/connect/`. Signing out goes back to `/`.
+- **`/connect/`** is the signed-in landing. Connecting a repo isn't open yet: the page says so and has no button that pretends to connect.
+- **The landing nav** shows the account button for signed-in visitors. It loads Clerk only when a session may exist, so visitors who never signed in don't download it.
+- **`src/octo/ts/clerk.ts`** is the one loader. `loadClerk()` loads Clerk's JavaScript SDK and UI bundle once per page and resolves `null` when there is no key or Clerk can't load; `ROUTES` holds the four paths. Get Clerk through it, never by creating another instance.
+- **`src/octo/ts/clerk-theme.ts`** holds `octoAppearance`, the octo theme for Clerk's components.
+- **`src/octo/ts/nav-auth.ts`** is the landing nav's signed-in state.
+- Sign-in needs JavaScript; with it off, the pages say so. Without a publishable key, or when Clerk can't be reached, the pages show an honest "isn't available" message instead of a broken form.
+
+### The publishable key
+
+The site reads one variable, `VITE_CLERK_PUBLISHABLE_KEY`. Vite builds it into the JavaScript, so it must be set before `npm run build`.
+
+- **Local work:** copy `.env.example` to `.env.local` (git-ignored) and paste the publishable key from the Clerk Dashboard's API keys page.
+
+  ```bash
+  cp .env.example .env.local
+  ```
+
+- **Vercel:** in the project's **Settings → Environment Variables**, add `VITE_CLERK_PUBLISHABLE_KEY` for **Production** and **Preview**, then redeploy. Existing deployments keep the build they were made with.
+- It is a *publishable* key (`pk_test_…` for the development instance): it is meant to be in the browser and is safe to ship. This site has no Clerk secret key and needs none; never add one here.
 
 ## How the landing page is put together
 
@@ -19,7 +46,7 @@ The design lives in Figma: [octo landing, full page and hero animation storyboar
 
 ## Deploy
 
-The site is static and deploys on Vercel from this repo. In the Vercel project, set **Root Directory** to `web`; `web/vercel.json` then pins the Vite build (`npm run build`, output `dist/`) and skips deploys for commits that change nothing under `web/`. `/` and `/sign-in/` are the only pages.
+The site is static and deploys on Vercel from this repo. In the Vercel project, set **Root Directory** to `web`; `web/vercel.json` then pins the Vite build (`npm run build`, output `dist/`) and skips deploys for commits that change nothing under `web/`. The pages are `/`, `/sign-in/`, `/sign-up/` and `/connect/`. Set `VITE_CLERK_PUBLISHABLE_KEY` in the project first (see [The publishable key](#the-publishable-key)).
 
 ## Run locally
 
@@ -28,7 +55,9 @@ Requires Node.js 18+. Run these from `web/`.
 ```bash
 cd web
 npm install
+cp .env.example .env.local   # then add the publishable key
 npm run dev       # http://localhost:5173
 npm run build     # type-check and build into dist/
 npm run preview   # serve dist/ at http://localhost:4173
+npm run check     # automated browser check of the four pages against npm run preview
 ```
