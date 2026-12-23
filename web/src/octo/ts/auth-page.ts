@@ -134,6 +134,10 @@ async function start(): Promise<void> {
   try {
     whenRendered(node, () => {
       if (loading) loading.hidden = true;
+      // Clerk's card carries its own step title (an h1 that changes as people move
+      // through sign-in), so the page's own head steps aside once the card is in.
+      const head = document.querySelector<HTMLElement>('.auth__head');
+      if (head) head.hidden = true;
     });
     mount(clerk, kind, node, redirect);
   } catch (error) {

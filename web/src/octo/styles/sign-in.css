@@ -1,3 +1,4 @@
+@import url("./main.css");
 /* Sign-in and sign-up page styles. Linked from sign-in/index.html and
    sign-up/index.html, after main.css. Both pages are the same shell: a top bar,
    a short head, then Clerk's <SignIn /> or <SignUp /> mounted by

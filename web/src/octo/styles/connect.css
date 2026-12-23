@@ -1,3 +1,4 @@
+@import url("./main.css");
 /* connect page styles. Linked from connect/index.html only, after main.css.
    /connect/ is where people land after signing in or up: a greeting, the three
    steps from the landing page as a short vertical list with step 02 current, and
