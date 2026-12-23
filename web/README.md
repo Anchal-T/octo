@@ -6,8 +6,14 @@ The design lives in Figma: [octo landing, full page and hero animation storyboar
 
 ## Pages
 
-- **`/`** (`index.html`): the landing page. Every made-up app, repo and screen on it is sample data and is labelled as such.
-- **`/sign-in/`** (`sign-in/index.html`): a placeholder that says sign-in isn't open yet. Clerk will own this route; every "look after my app" and "sign in" link points here.
+- **`/`** (`index.html`): the landing page. Every made-up app, repo and screen on it is sample data and is labelled as such. Its "look after my app" and "sign in" links start the Clerk flow (sign in or sign up); for signed-in visitors the nav shows their account button.
+- **`/sign-in/`** (`sign-in/index.html`): sign in with Clerk.
+- **`/sign-up/`** (`sign-up/index.html`): create an account with Clerk.
+- **`/connect/`** (`connect/index.html`): where people land after signing in or up. It names the next step, connecting the app's repo, and says plainly that this isn't open yet.
+
+## Sign-in and the publishable key
+
+Accounts use Clerk. Set `VITE_CLERK_PUBLISHABLE_KEY` (a publishable key, safe in the browser) before building, and never add a Clerk secret key to this site. The full setup, routing and checks are in the vault: `Agent Team/Docs/Services/Website.md`.
 
 ## How the landing page is put together
 
@@ -19,7 +25,7 @@ The design lives in Figma: [octo landing, full page and hero animation storyboar
 
 ## Deploy
 
-The site is static and deploys on Vercel from this repo. In the Vercel project, set **Root Directory** to `web`; `web/vercel.json` then pins the Vite build (`npm run build`, output `dist/`) and skips deploys for commits that change nothing under `web/`. `/` and `/sign-in/` are the only pages.
+The site is static and deploys on Vercel from this repo. In the Vercel project, set **Root Directory** to `web`; `web/vercel.json` then pins the Vite build (`npm run build`, output `dist/`) and skips deploys for commits that change nothing under `web/`. The pages are `/`, `/sign-in/`, `/sign-up/` and `/connect/`. Set `VITE_CLERK_PUBLISHABLE_KEY` in the project first (see the section above).
 
 ## Run locally
 
@@ -28,7 +34,11 @@ Requires Node.js 18+. Run these from `web/`.
 ```bash
 cd web
 npm install
+cp .env.example .env.local   # then add the publishable key
 npm run dev       # http://localhost:5173
 npm run build     # type-check and build into dist/
 npm run preview   # serve dist/ at http://localhost:4173
+npm run check     # browser check of the four pages against npm run preview (needs Chrome)
 ```
+
+`npm run check` takes an optional base URL (`npm run check -- https://<deploy>`) and `--no-clerk` for a build made with `VITE_CLERK_PUBLISHABLE_KEY=` empty. It uses Chrome at `CHROME_PATH` or `/usr/bin/google-chrome-stable` and exits non-zero if any check fails. Signed-in pages can't be checked this way; they were checked by hand with a Clerk test session.

@@ -8,9 +8,11 @@
     "dev": "vite --port 5173 --strictPort",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --port 4173 --strictPort",
+    "check": "node scripts/check-site.mjs",
     "lint:hallmark": "node /home/anchal/.agents/skills/hallmark/scripts/sloplint.mjs index.html src/octo --genre modern-minimal"
   },
   "devDependencies": {
+    "@clerk/clerk-js": "^6.50.6",
     "puppeteer-core": "^24.4.0",
     "typescript": "^5.7.3",
     "vite": "^6.2.0"
