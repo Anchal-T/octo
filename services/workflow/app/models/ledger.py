@@ -10,9 +10,11 @@ from agentteam_contracts import ModelCallRequest, ModelOutcome
 from .pools import Pin, Pool
 from .store import Store
 
-COUNTED_STATES_SQL = "('reserved', 'completed', 'throttled', 'failed')"
+# A `blocked` attempt (a provider block no wait clears) reached the provider,
+# so it is charged against pool limits exactly like `throttled`.
+COUNTED_STATES_SQL = "('reserved', 'completed', 'throttled', 'blocked', 'failed')"
 _EXTERNAL_COUNTED_STATES_SQL = (
-    "('reserved', 'completed', 'throttled', 'failed', 'refused')"
+    "('reserved', 'completed', 'throttled', 'blocked', 'failed', 'refused')"
 )
 # A quota stop the provider sent with its own reset time ("body" or "header"
 # in `call_log.retry_at_source`). The ledger's own refusals log "config" or
@@ -274,10 +276,7 @@ class Ledger:
 
 
 def _counted_states_sql(pool: str) -> str:
-    states = COUNTED_STATES_SQL if pool == "groq" else _EXTERNAL_COUNTED_STATES_SQL
-    # A `blocked` attempt (a provider block no wait clears) reached the
-    # provider, so it is charged against pool limits exactly like `throttled`.
-    return states.replace("'throttled'", "'throttled', 'blocked'")
+    return COUNTED_STATES_SQL if pool == "groq" else _EXTERNAL_COUNTED_STATES_SQL
 
 
 def _iso(value: datetime) -> str:

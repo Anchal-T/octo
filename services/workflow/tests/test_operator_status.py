@@ -222,3 +222,31 @@ async def test_operator_view_uses_restate_and_retained_attempt_evidence(
     assert (spend["attempts"], spend["charged_requests"], spend["retries"]) == (2, 2, 1)
     assert (spend["reported_input_tokens"], spend["reported_output_tokens"]) == (12, 3)
     assert spend["accounted_tokens"] == spend["reserved_tokens"] // 2 + 15
+
+
+def test_operator_spend_counts_blocked_provider_attempts(monkeypatch, tmp_path):
+    """A Neon account block reached the provider, so operator spend charges it.
+
+    Example data: the Neon host, key and credits body are test values.
+    """
+    from services.workflow.app.operator_status import _spend
+    from services.workflow.tests.neon_pool import use_neon_pool
+
+    use_neon_pool(monkeypatch, tmp_path)
+    credits_block = {
+        "error_code": "REQUEST_LIMIT_EXCEEDED",
+        "message": "AI Gateway credit balance is below the required minimum.",
+        "unavailable_reason": "credits_required",
+    }
+    model_client, settings = make_client(
+        tmp_path, lambda _: httpx.Response(429, json=credits_block)
+    )
+    run_id = stable_id("run", f"{ISSUE}:v2:r2:triage:1")
+    outcome = model_client.call(model_request(run_id=run_id))
+    assert outcome.error_code == "provider_credits_required"
+
+    spend = _spend(settings, ISSUE, 2)
+
+    assert spend is not None
+    assert spend.attempts == 1
+    assert spend.charged_requests == 1
