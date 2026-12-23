@@ -1,0 +1,19 @@
+# Example only: a Neon AI Gateway model pool.
+# Copy this file to a path outside git (or keep the copy untracked) and set
+# MODEL_POOLS_FILE to that path. Replace base_url with the gateway URL shown in
+# the Neon Console for your branch; don't construct the host by hand.
+# The token goes in the NEON_AI_GATEWAY_TOKEN environment variable, never here.
+
+[pools.neon]
+base_url = "https://<branch-id>-api.ai.<cell>.<region>.aws.neon.tech/v1"
+key_env = "NEON_AI_GATEWAY_TOKEN"
+allowed_models = ["deepseek-v4-1-flash-1017", "gemini-helium"]
+adapter = "neon"
+
+# Our own daily token window (UTC) so a silent repricing can't run away.
+[pools.neon.limits]
+tpd = 2000000
+
+# gemini-helium rejects temperature with HTTP 400.
+[pools.neon.omit_sampling]
+"gemini-helium" = ["temperature"]
