@@ -189,6 +189,27 @@ services:
     ports:
       - "8003:8003"
 
+  # Public read-only feed for the website (GET only; holds no secrets). It reads
+  # the github and workflow services, so start it with both profiles:
+  #   docker compose -f deploy/compose.yaml --profile github --profile gateway up -d --build
+  gateway:
+    profiles: ["gateway"]
+    build:
+      context: ..
+      dockerfile: services/gateway/Dockerfile
+    environment:
+      GITHUB_URL: http://github:8003
+      WORKFLOW_URL: http://workflow:8002
+      GATEWAY_PUBLIC_REPO: ${GATEWAY_PUBLIC_REPO:-Anchal-T/sqlparse}
+      GATEWAY_ALLOWED_ORIGINS: "${GATEWAY_ALLOWED_ORIGINS:-http://localhost:5173,http://localhost:4173}"
+      GATEWAY_CACHE_S: ${GATEWAY_CACHE_S:-30}
+      GATEWAY_UPSTREAM_TIMEOUT_S: ${GATEWAY_UPSTREAM_TIMEOUT_S:-5}
+    depends_on:
+      - github
+      - workflow
+    ports:
+      - "8004:8004"
+
 volumes:
   xtdb-data:
   restate-data:
