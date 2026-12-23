@@ -179,6 +179,30 @@ class GithubPullRequest(Contract):
         )
 
 
+class GithubPullRequestStats(Contract):
+    """Public-facing PR facts that the activity read shows: title and diff size."""
+
+    number: int = Field(ge=1)
+    title: str
+    additions: int | None = Field(default=None, ge=0)
+    deletions: int | None = Field(default=None, ge=0)
+
+    @classmethod
+    def from_api(cls, item: Mapping[str, Any]) -> "GithubPullRequestStats":
+        def count(name: str) -> int | None:
+            value = item.get(name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                return None
+            return value
+
+        return cls(
+            number=item["number"],
+            title=str(item.get("title") or ""),
+            additions=count("additions"),
+            deletions=count("deletions"),
+        )
+
+
 class GithubReview(Contract):
     id: int = Field(ge=1)
     author_login: str

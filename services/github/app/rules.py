@@ -4,8 +4,14 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
-from agentteam_contracts import EvidenceCommentRequest, IssueRunRequest
+from agentteam_contracts import (
+    EvidenceCommentRequest,
+    FeedTriage,
+    IssueRunRequest,
+    PrEvidenceSummary,
+)
 
 from .schemas import GithubIssue, GithubPullRequest, GithubReview
 from .settings import GITHUB_LABEL
@@ -382,6 +388,58 @@ def evidence_marker(key: str) -> str:
 def parse_evidence_marker(text: str) -> str | None:
     matched = _EVIDENCE_MARKER_RE.match(text)
     return None if matched is None else matched.group(1)
+
+
+_EVIDENCE_REPRO_RE = re.compile(
+    r"^- \*\*Reproduction test\*\* \(`[^`]*`\): "
+    r"failed before fix = \*\*(yes|no)\*\*, passed after fix = \*\*(yes|no)\*\*$"
+)
+_EVIDENCE_SUITE_RE = re.compile(
+    r"^- \*\*Clean-checkout test suite\*\*: \*\*(passed|failed)(?: \((.+)\))?\*\*$"
+)
+_EVIDENCE_VERDICT_RE = re.compile(
+    r"^- \*\*Reviewer verdict\*\*: `(approve|changes_requested)`(?: — .*)?$"
+)
+_EVIDENCE_TRIAGE_RE = re.compile(
+    r"^- \*\*Triage\*\*: `(bug|feature|question|docs|other)` · "
+    r"priority `(low|medium|high)` · area `([^`]{1,80})`(?: — .*)?$"
+)
+
+
+def parse_evidence_comment(body: str) -> PrEvidenceSummary | None:
+    """Read back the structured lines that render_evidence_comment wrote.
+
+    Only the "Before you approve" section is read, and only lines matching the
+    exact rendered shape count. A field whose line is missing stays None.
+    """
+    if parse_evidence_marker(body) is None:
+        return None
+    lines = body.split("\n")
+    try:
+        start = lines.index("### Before you approve") + 1
+    except ValueError:
+        return None
+    fields: dict[str, Any] = {}
+    for line in lines[start:]:
+        if line.startswith("### "):
+            break
+        if matched := _EVIDENCE_REPRO_RE.match(line):
+            fields["repro_failed_before"] = matched.group(1) == "yes"
+            fields["repro_passed_after"] = matched.group(2) == "yes"
+        elif matched := _EVIDENCE_SUITE_RE.match(line):
+            fields["suite_passed"] = matched.group(1) == "passed"
+            fields["suite_summary"] = matched.group(2)
+        elif matched := _EVIDENCE_VERDICT_RE.match(line):
+            fields["reviewer_verdict"] = matched.group(1)
+        elif matched := _EVIDENCE_TRIAGE_RE.match(line):
+            fields["triage"] = FeedTriage(
+                kind=matched.group(1),
+                priority=matched.group(2),
+                area=matched.group(3),
+            )
+    if not fields:
+        return None
+    return PrEvidenceSummary(**fields)
 
 
 def sanitize_inline(text: str, *, max_chars: int = 500) -> str:

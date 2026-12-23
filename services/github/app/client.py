@@ -16,6 +16,7 @@ from .schemas import (
     GithubIssue,
     GithubOutcome,
     GithubPullRequest,
+    GithubPullRequestStats,
     GithubReview,
     LabelEvent,
     PollResult,
@@ -503,6 +504,14 @@ class GithubClient:
             missing="issue",
         )
         return GithubPullRequest.from_api(self._json(response))
+
+    async def get_pull_request_stats(self, pr_number: int) -> GithubPullRequestStats:
+        response = await self._request(
+            "GET",
+            f"/repos/{self.repo}/pulls/{pr_number}",
+            missing="issue",
+        )
+        return GithubPullRequestStats.from_api(self._json(response))
 
     async def request_reviewers(self, pr_number: int, reviewers: Sequence[str]) -> None:
         clean = [login for login in reviewers if login.strip()]
