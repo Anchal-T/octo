@@ -249,6 +249,7 @@ class ModelOutcome(Contract):
             "minute_tokens",
             "day_requests",
             "day_tokens",
+            "day_spend",
             "week_requests",
         ]
         | None
@@ -311,6 +312,7 @@ class IssueRunResult(Contract):
             "minute_tokens",
             "day_requests",
             "day_tokens",
+            "day_spend",
             "week_requests",
         ]
         | None
@@ -626,6 +628,7 @@ class IssueRunResultV2(Contract):
             "minute_tokens",
             "day_requests",
             "day_tokens",
+            "day_spend",
             "week_requests",
         ]
         | None

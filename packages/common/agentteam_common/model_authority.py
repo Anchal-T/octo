@@ -12,6 +12,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 if TYPE_CHECKING:
     from .settings import Settings
 
+# Response adapters a pool may name; the workflow's adapter registry must match.
+POOL_ADAPTERS = frozenset({"groq", "neon", "openai", "openrouter"})
+
 
 @dataclass(frozen=True)
 class Pool:
@@ -330,7 +333,7 @@ class ModelAuthority:
                 raise ValueError(
                     f"pool {name!r} base_url must use an HTTPS host in MODELS_FREE_HOSTS"
                 )
-            if pool.adapter not in {"groq", "neon", "openai", "openrouter"}:
+            if pool.adapter not in POOL_ADAPTERS:
                 raise ValueError(f"pool {name!r} uses an unsupported adapter")
             if not pool.allowed_models:
                 raise ValueError(f"pool {name!r} must allow at least one model id")

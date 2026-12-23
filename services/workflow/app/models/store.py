@@ -1,4 +1,5 @@
 import fcntl
+import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -7,6 +8,11 @@ from typing import Any
 
 from agentteam_common import Settings
 from agentteam_contracts import ModelOutcome
+
+SCHEMA_VERSION = 2
+# schema.sql statements a version-1 `call_attempt` rebuild re-runs.
+_ATTEMPT_TABLE_RE = re.compile(r"CREATE TABLE IF NOT EXISTS call_attempt \([^;]*;")
+_ATTEMPT_INDEX_RE = re.compile(r"CREATE INDEX IF NOT EXISTS call_attempt_\w+[^;]*;")
 
 LOG_COLUMNS = (
     "request_id",
@@ -87,6 +93,7 @@ class Store:
                 connection.execute(
                     "ALTER TABLE call_attempt ADD COLUMN budget_mode TEXT NOT NULL DEFAULT 'p1_estimate'"
                 )
+            _migrate_attempt_states(connection, schema)
             connection.execute("DROP VIEW IF EXISTS side_effect_receipt")
             connection.execute(_RECEIPT_VIEW)
 
@@ -269,6 +276,44 @@ class Store:
             f"INSERT INTO call_log ({columns}) VALUES ({placeholders})",
             [row.get(column) for column in LOG_COLUMNS],
         )
+
+
+def _migrate_attempt_states(connection: sqlite3.Connection, schema: str) -> None:
+    """Schema version 2 adds the `blocked` attempt state.
+
+    SQLite cannot alter a CHECK constraint, so a version-1 `call_attempt` is
+    rebuilt from schema.sql: rename it, create the new table, copy every row,
+    drop the old table and recreate its indexes. The caller holds the
+    `BEGIN IMMEDIATE` transaction and recreates `side_effect_receipt`.
+    """
+    table = connection.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'call_attempt'"
+    ).fetchone()
+    if "'blocked'" not in table["sql"]:
+        old_columns = _columns(connection, "call_attempt")
+        # A view over the renamed table would fail SQLite's rename check.
+        connection.execute("DROP VIEW IF EXISTS side_effect_receipt")
+        connection.execute("ALTER TABLE call_attempt RENAME TO call_attempt_v1")
+        connection.execute(_ATTEMPT_TABLE_RE.search(schema).group(0))
+        copied = ", ".join(
+            column
+            for column in _columns(connection, "call_attempt")
+            if column in old_columns
+        )
+        connection.execute(
+            f"INSERT INTO call_attempt ({copied}) SELECT {copied} FROM call_attempt_v1"
+        )
+        connection.execute("DROP TABLE call_attempt_v1")
+        for index in _ATTEMPT_INDEX_RE.finditer(schema):
+            connection.execute(index.group(0))
+    connection.execute(
+        "UPDATE schema_version SET version = ? WHERE version < ?",
+        (SCHEMA_VERSION, SCHEMA_VERSION),
+    )
+
+
+def _columns(connection: sqlite3.Connection, table: str) -> list[str]:
+    return [row["name"] for row in connection.execute(f"PRAGMA table_info({table})")]
 
 
 def _iso(value: Any) -> str | None:

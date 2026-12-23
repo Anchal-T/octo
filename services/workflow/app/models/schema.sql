@@ -2,8 +2,9 @@ CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER NOT NULL
 );
 
+-- Version 2 adds the `blocked` attempt state. Store migrates version-1 files.
 INSERT INTO schema_version(version)
-SELECT 1
+SELECT 2
 WHERE NOT EXISTS (SELECT 1 FROM schema_version);
 
 CREATE TABLE IF NOT EXISTS call_attempt (
@@ -16,7 +17,7 @@ CREATE TABLE IF NOT EXISTS call_attempt (
     model_pinned TEXT NOT NULL,
     payload_sha256 TEXT NOT NULL,
     sampling_json TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ('reserved', 'completed', 'throttled', 'failed', 'refused')),
+    state TEXT NOT NULL CHECK (state IN ('reserved', 'completed', 'throttled', 'blocked', 'failed', 'refused')),
     tokens_est INTEGER NOT NULL,
     tokens_accounted INTEGER,
     budget_mode TEXT NOT NULL DEFAULT 'p1_estimate',

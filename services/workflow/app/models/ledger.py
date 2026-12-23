@@ -226,7 +226,10 @@ class Ledger:
 
 
 def _counted_states_sql(pool: str) -> str:
-    return COUNTED_STATES_SQL if pool == "groq" else _EXTERNAL_COUNTED_STATES_SQL
+    states = COUNTED_STATES_SQL if pool == "groq" else _EXTERNAL_COUNTED_STATES_SQL
+    # A `blocked` attempt (a provider block no wait clears) reached the
+    # provider, so it is charged against pool limits exactly like `throttled`.
+    return states.replace("'throttled'", "'throttled', 'blocked'")
 
 
 def _iso(value: datetime) -> str:
