@@ -15,10 +15,11 @@ The design lives in Figma: [octo landing, full page and hero animation storyboar
 
 Accounts use [Clerk](https://clerk.com), on the development instance of the Clerk application "octo". People can sign in or sign up with an email code, a password, Google or GitHub. Everything runs in the browser; there are no server routes.
 
-- **`/sign-in/` and `/sign-up/`** mount Clerk's prebuilt sign-in and sign-up components, themed to look like octo. After either one, Clerk sends people to `/connect/`. Signing out goes back to `/`.
+- **`/sign-in/` and `/sign-up/`** mount Clerk's prebuilt sign-in and sign-up components, themed to look like octo. They use Clerk's `hash` routing, so later steps (`#/factor-one`, `#/sso-callback`) need no extra pages on the host. After either one, Clerk sends people to `/connect/`, or to a page on this site given as `redirect_url` (other origins are ignored). A visitor who is already signed in goes straight on. Signing out goes back to `/`.
 - **`/connect/`** is the signed-in landing. Connecting a repo isn't open yet: the page says so and has no button that pretends to connect.
-- **The landing nav** shows the account button for signed-in visitors. It loads Clerk only when a session may exist, so visitors who never signed in don't download it.
-- **`src/octo/ts/clerk.ts`** is the one loader. `loadClerk()` loads Clerk's JavaScript SDK and UI bundle once per page and resolves `null` when there is no key or Clerk can't load; `ROUTES` holds the four paths. Get Clerk through it, never by creating another instance.
+- **The landing nav** shows the account button for signed-in visitors, and its "look after my app" buttons go to `/connect/`. It loads Clerk only when Clerk's `__client_uat` cookie says a session may exist, so visitors who never signed in don't download it.
+- **Clerk's own links drop the trailing slash** (`/sign-up`): the Vite dev and preview servers redirect those paths to the slash form, and `vercel.json` sets `trailingSlash: true` for the same on Vercel.
+- **`src/octo/ts/clerk.ts`** is the one loader. `loadClerk()` loads Clerk's browser build and UI bundle from the instance's Frontend API with script tags (as in Clerk's JavaScript quickstart), once per page, and resolves `null` when there is no key or Clerk can't load; `ROUTES` holds the four paths. `@clerk/clerk-js` is installed for its types only. Get Clerk through `loadClerk()`, never by creating another instance.
 - **`src/octo/ts/clerk-theme.ts`** holds `octoAppearance`, the octo theme for Clerk's components.
 - **`src/octo/ts/nav-auth.ts`** is the landing nav's signed-in state.
 - Sign-in needs JavaScript; with it off, the pages say so. Without a publishable key, or when Clerk can't be reached, the pages show an honest "isn't available" message instead of a broken form.
@@ -59,5 +60,7 @@ cp .env.example .env.local   # then add the publishable key
 npm run dev       # http://localhost:5173
 npm run build     # type-check and build into dist/
 npm run preview   # serve dist/ at http://localhost:4173
-npm run check     # automated browser check of the four pages against npm run preview
+npm run check     # browser check of the four pages against npm run preview (needs Chrome)
 ```
+
+`npm run check` takes an optional base URL (`npm run check -- https://<deploy>`) and `--no-clerk` for a build made with `VITE_CLERK_PUBLISHABLE_KEY=` empty. It uses Chrome at `CHROME_PATH` or `/usr/bin/google-chrome-stable` and exits non-zero if any check fails. Signed-in pages can't be checked this way; they were checked by hand with a Clerk test session.

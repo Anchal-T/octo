@@ -28,8 +28,8 @@ const UI_TIMEOUT_MS = 15_000; // a Clerk form, the fallback, or the /connect/ re
 const SETTLE_MS = 1_500; // let a just-mounted form finish rendering before measuring it
 const NAV_TIMEOUT_MS = 30_000;
 const RUN_TIMEOUT_MS = 5 * 60_000;
-const FALLBACK_TEXT = 'Sign-in isn’t available right now';
-const FALLBACK = new RegExp(FALLBACK_TEXT.replace('’', "[’']"), 'i'); // either apostrophe
+const FALLBACK_TEXT = 'Sign-in (or Sign-up) isn’t available right now';
+const FALLBACK = /Sign-(?:in|up) isn[’']t available right now/i; // either page's wording, either apostrophe
 const SIGNED_IN_COPY = [/(?:^|[^A-Za-z])Hi\s/, /You[’']re in\./];
 const AUTH_PAGES = {
   '/sign-in/': { component: 'cl-signIn-root', linksTo: '/sign-up/' },
