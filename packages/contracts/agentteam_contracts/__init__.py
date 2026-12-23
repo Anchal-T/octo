@@ -10,6 +10,12 @@ from .findings import (
     TaskLaunchResult,
     TaskResolveResult,
 )
+from .lessons import (
+    RuntimeLessonQuery,
+    RuntimeLessonQueryResult,
+    RuntimeLessonRecord,
+    RuntimeLessonWrite,
+)
 from .models import (
     AdmissionRequest,
     ApprovalDecision,
@@ -150,6 +156,10 @@ __all__ = [
     "RunStatus",
     "RunStatusV2",
     "RunWrite",
+    "RuntimeLessonQuery",
+    "RuntimeLessonQueryResult",
+    "RuntimeLessonRecord",
+    "RuntimeLessonWrite",
     "Sampling",
     "SandboxCheckpointSummary",
     "ScopedArtifactWrite",

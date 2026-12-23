@@ -18,6 +18,7 @@ from agentteam_common.findings import (
     MAX_NEW_TASKS_PER_APP_PER_DAY,
     fingerprint_signal,
 )
+from agentteam_common.runtime_memory import RuntimeLesson, lesson_visible
 from agentteam_contracts import (
     AppScope,
     FindingOccurrenceWrite,
@@ -25,6 +26,10 @@ from agentteam_contracts import (
     MaintenanceQueue,
     MaintenanceTask,
     ObservationBatch,
+    RuntimeLessonQuery,
+    RuntimeLessonQueryResult,
+    RuntimeLessonRecord,
+    RuntimeLessonWrite,
     ScopedRecord,
     StoredObservationBatch,
     TaskLaunchResult,
@@ -348,6 +353,86 @@ class NamespaceStore:
                 self._write_json(finding_path, finding)
             os.fsync(directory_fd)
             return TaskResolveResult(task_id=task_id, finding_id=finding_id)
+
+    def write_lesson(self, request: RuntimeLessonWrite) -> RuntimeLessonRecord:
+        if not request.evidence_passed:
+            raise NamespaceError("runtime lesson requires executable evidence")
+        scope = admit_new_app(request.scope, "lessons")
+        lesson_id = stable_id(
+            "les",
+            f"{scope.repo_id}|{scope.app_id}|{request.kind}|{request.claim}|"
+            f"{request.valid_from_commit}|{request.blob_hash}|{request.flow_digest}",
+        )
+        record = RuntimeLessonRecord(
+            **request.model_dump(),
+            id=lesson_id,
+            closed_by=None,
+        )
+        app_dir = self._app_dir(scope)
+        path = app_dir / "lessons" / f"{lesson_id}.json"
+        app_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with directory_lock(app_dir) as directory_fd:
+            if path.is_file():
+                stored = RuntimeLessonRecord.model_validate(self._read_json(path))
+                if stored.model_dump(mode="json") != record.model_dump(mode="json"):
+                    raise NamespaceConflict(
+                        "runtime lesson already exists with a different payload"
+                    )
+                return stored
+            self._write_json(path, record.model_dump(mode="json"))
+            os.fsync(directory_fd)
+        return record
+
+    def query_lessons(self, request: RuntimeLessonQuery) -> RuntimeLessonQueryResult:
+        scope = admit_new_app(request.scope, "lessons")
+        folder = self._app_dir(scope) / "lessons"
+        if not folder.is_dir():
+            return RuntimeLessonQueryResult(lessons=[])
+        visible: list[RuntimeLessonRecord] = []
+        ancestors = set(request.ancestors)
+        for path in sorted(folder.glob("*.json")):
+            record = RuntimeLessonRecord.model_validate(self._read_json(path))
+            lesson = RuntimeLesson(
+                kind=record.kind,
+                repo_id=scope.repo_id,
+                app_id=scope.app_id,
+                claim=record.claim,
+                valid_from_commit=record.valid_from_commit,
+                source_digest=record.source_digest,
+                manifest_digest=record.manifest_digest,
+                fixture_digest=record.fixture_digest,
+                flow_digest=record.flow_digest,
+                file_path=record.file_path,
+                blob_hash=record.blob_hash,
+                closed_by=record.closed_by,
+            )
+            if lesson_visible(
+                lesson,
+                repo_id=scope.repo_id,
+                app_id=scope.app_id,
+                commit=request.commit,
+                ancestors=ancestors,
+                source_digest=request.source_digest,
+                manifest_digest=request.manifest_digest,
+                fixture_digest=request.fixture_digest,
+                flow_digest=request.flow_digest,
+                blob_hash=request.blob_hash,
+            ):
+                visible.append(record)
+        return RuntimeLessonQueryResult(lessons=visible)
+
+    def close_lesson(
+        self, scope: AppScope, lesson_id: str, closing_id: str
+    ) -> RuntimeLessonRecord:
+        admit_new_app(scope, "lessons")
+        path = self._app_dir(scope) / "lessons" / f"{lesson_id}.json"
+        if not path.is_file():
+            raise NamespaceMiss("lesson not found")
+        record = RuntimeLessonRecord.model_validate(self._read_json(path))
+        if record.closed_by is None:
+            record = record.model_copy(update={"closed_by": closing_id})
+            self._write_json(path, record.model_dump(mode="json"))
+        return record
 
     def _admit_finding_task(
         self,

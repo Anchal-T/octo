@@ -250,11 +250,23 @@ def restore_snapshot(
             names = tar.getnames()
     except tarfile.TarError as error:
         raise RuntimeRunError("snapshot archive is corrupt") from error
+    imported = None
+    runner = docker_runner or _docker
+    try:
+        result = runner(
+            ["docker", "import", str(archive), f"agentteam-restore:{digest[:16]}"],
+            timeout_s=120.0,
+        )
+        if result.returncode == 0:
+            imported = result.stdout.strip()
+    except (OSError, TimeoutError):
+        imported = None
     return {
         "restored": True,
         "digest": digest,
         "entries": len(names),
-        "image_id": snapshot.get("image_id"),
+        "image_id": snapshot.get("image_id") or imported,
+        "imported_image": imported,
     }
 
 

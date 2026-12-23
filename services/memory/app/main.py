@@ -28,6 +28,10 @@ from agentteam_contracts import (
     RoundRecord,
     RoundWrite,
     RunRecord,
+    RuntimeLessonQuery,
+    RuntimeLessonQueryResult,
+    RuntimeLessonRecord,
+    RuntimeLessonWrite,
     RunWrite,
     ScopedArtifactWrite,
     ScopedProposalWrite,
@@ -72,6 +76,8 @@ FINDINGS_PATH = "/v1/apps/findings"
 TASK_QUEUE_PATH = "/v1/apps/tasks/queue"
 TASK_RESOLVE_PATH = "/v1/apps/tasks/resolve"
 TASK_LAUNCH_PATH = "/v1/apps/tasks/launch"
+LESSONS_PATH = "/v1/apps/lessons"
+LESSON_QUERY_PATH = "/v1/apps/lessons/query"
 _FINDING_ROUTE_PREFIXES = (
     FINDINGS_PATH,
     "/v1/apps/tasks",
@@ -587,3 +593,13 @@ def launch_scoped_task(request: TaskActionRequest) -> TaskLaunchResult:
     return _run_scoped(
         lambda: _catalog().launch_task(request.scope, request.task_id)
     )
+
+
+@app.post(LESSONS_PATH, status_code=201, response_model=RuntimeLessonRecord)
+def write_scoped_lesson(request: RuntimeLessonWrite) -> RuntimeLessonRecord:
+    return _run_scoped(lambda: _catalog().write_lesson(request))
+
+
+@app.post(LESSON_QUERY_PATH, response_model=RuntimeLessonQueryResult)
+def query_scoped_lessons(request: RuntimeLessonQuery) -> RuntimeLessonQueryResult:
+    return _run_scoped(lambda: _catalog().query_lessons(request))
