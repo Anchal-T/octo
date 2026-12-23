@@ -31,6 +31,8 @@ export default defineConfig({
       input: {
         main: resolve(rootDir, 'index.html'),
         signIn: resolve(rootDir, 'sign-in/index.html'),
+        signUp: resolve(rootDir, 'sign-up/index.html'),
+        connect: resolve(rootDir, 'connect/index.html'),
       },
     },
   },
