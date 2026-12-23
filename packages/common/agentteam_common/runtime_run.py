@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import subprocess
 import tarfile
@@ -492,10 +493,18 @@ def _remove_owned(runner: CommandRunner, command: list[str]) -> None:
         raise RuntimeRunError("runtime cleanup failed") from exc
     if result.returncode == 0:
         return
-    detail = f"{result.stdout}\n{result.stderr}".lower()
-    if "no such container" in detail or "no such network" in detail:
+    if _already_gone(f"{result.stdout}\n{result.stderr}"):
         return
     raise RuntimeRunError("runtime cleanup failed")
+
+
+def _already_gone(detail: str) -> bool:
+    text = detail.lower()
+    return (
+        "no such container" in text
+        or "no such network" in text
+        or re.search(r"\b(container|network)\b.+\bnot found\b", text) is not None
+    )
 
 
 def _http_probe(host: str, port: int) -> dict[str, object]:

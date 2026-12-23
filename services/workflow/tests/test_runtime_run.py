@@ -709,6 +709,67 @@ def test_cleanup_removes_known_names_when_label_listing_is_empty(tmp_path, capsy
     assert json.loads(capsys.readouterr().out)["stopped"] is True
 
 
+def test_cleanup_treats_docker_network_not_found_as_already_gone(tmp_path, capsys):
+    repo, approvals, digest, _manifest = _approved_repo(tmp_path)
+
+    class DesktopNetworkGone(FakeDocker):
+        def __call__(self, args, timeout_s=60.0):
+            command = list(args)
+            result = super().__call__(args, timeout_s=timeout_s)
+            if command[:3] == ["docker", "network", "rm"] and command[-1].startswith(
+                "agentteam-"
+            ):
+                return subprocess.CompletedProcess(
+                    command,
+                    1,
+                    "",
+                    f"Error response from daemon: network {command[-1]} not found\n",
+                )
+            return result
+
+    docker = DesktopNetworkGone()
+    assert (
+        run_cli(
+            _run_args(repo, approvals, digest),
+            docker_runner=docker,
+            http_probe=lambda host, port: {"ok": True, "status_code": 200},
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["stopped"] is True
+
+
+def test_cleanup_still_fails_when_network_rm_reports_active_endpoints(
+    tmp_path, capsys
+):
+    repo, approvals, digest, _manifest = _approved_repo(tmp_path)
+
+    class NetworkBusy(FakeDocker):
+        def __call__(self, args, timeout_s=60.0):
+            command = list(args)
+            result = super().__call__(args, timeout_s=timeout_s)
+            if command[:3] == ["docker", "network", "rm"]:
+                return subprocess.CompletedProcess(
+                    command,
+                    1,
+                    "",
+                    "Error response from daemon: error while removing network: "
+                    "network net-demo has active endpoints\n",
+                )
+            return result
+
+    docker = NetworkBusy()
+    assert (
+        run_cli(
+            _run_args(repo, approvals, digest),
+            docker_runner=docker,
+            http_probe=lambda host, port: {"ok": True, "status_code": 200},
+        )
+        == 1
+    )
+    assert "cleanup failed" in capsys.readouterr().err
+
+
 def test_blank_continuation_and_split_image_token_are_parsed(tmp_path, capsys):
     repo, approvals, digest, _manifest = _approved_repo(
         tmp_path, dockerfile="FROM \\\n\npython:3.12\nEXPOSE 8080\n"
