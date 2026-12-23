@@ -11,31 +11,9 @@ The design lives in Figma: [octo landing, full page and hero animation storyboar
 - **`/sign-up/`** (`sign-up/index.html`): create an account with Clerk.
 - **`/connect/`** (`connect/index.html`): where people land after signing in or up. It names the next step, connecting the app's repo, and says plainly that this isn't open yet.
 
-## Sign-in (Clerk)
+## Sign-in and the publishable key
 
-Accounts use [Clerk](https://clerk.com), on the development instance of the Clerk application "octo". People can sign in or sign up with an email code, a password, Google or GitHub. Everything runs in the browser; there are no server routes.
-
-- **`/sign-in/` and `/sign-up/`** mount Clerk's prebuilt sign-in and sign-up components, themed to look like octo. They use Clerk's `hash` routing, so later steps (`#/factor-one`, `#/sso-callback`) need no extra pages on the host. After either one, Clerk sends people to `/connect/`, or to a page on this site given as `redirect_url` (other origins are ignored). A visitor who is already signed in goes straight on. Signing out goes back to `/`.
-- **`/connect/`** is the signed-in landing. Connecting a repo isn't open yet: the page says so and has no button that pretends to connect.
-- **The landing nav** shows the account button for signed-in visitors, and its "look after my app" buttons go to `/connect/`. It loads Clerk only when Clerk's `__client_uat` cookie says a session may exist, so visitors who never signed in don't download it.
-- **Clerk's own links drop the trailing slash** (`/sign-up`): the Vite dev and preview servers redirect those paths to the slash form, and `vercel.json` sets `trailingSlash: true` for the same on Vercel.
-- **`src/octo/ts/clerk.ts`** is the one loader. `loadClerk()` loads Clerk's browser build and UI bundle from the instance's Frontend API with script tags (as in Clerk's JavaScript quickstart), once per page, and resolves `null` when there is no key or Clerk can't load; `ROUTES` holds the four paths. `@clerk/clerk-js` is installed for its types only. Get Clerk through `loadClerk()`, never by creating another instance.
-- **`src/octo/ts/clerk-theme.ts`** holds `octoAppearance`, the octo theme for Clerk's components.
-- **`src/octo/ts/nav-auth.ts`** is the landing nav's signed-in state.
-- Sign-in needs JavaScript; with it off, the pages say so. Without a publishable key, or when Clerk can't be reached, the pages show an honest "isn't available" message instead of a broken form.
-
-### The publishable key
-
-The site reads one variable, `VITE_CLERK_PUBLISHABLE_KEY`. Vite builds it into the JavaScript, so it must be set before `npm run build`.
-
-- **Local work:** copy `.env.example` to `.env.local` (git-ignored) and paste the publishable key from the Clerk Dashboard's API keys page.
-
-  ```bash
-  cp .env.example .env.local
-  ```
-
-- **Vercel:** in the project's **Settings → Environment Variables**, add `VITE_CLERK_PUBLISHABLE_KEY` for **Production** and **Preview**, then redeploy. Existing deployments keep the build they were made with.
-- It is a *publishable* key (`pk_test_…` for the development instance): it is meant to be in the browser and is safe to ship. This site has no Clerk secret key and needs none; never add one here.
+Accounts use Clerk. Set `VITE_CLERK_PUBLISHABLE_KEY` (a publishable key, safe in the browser) before building, and never add a Clerk secret key to this site. The full setup, routing and checks are in the vault: `Agent Team/Docs/Services/Website.md`.
 
 ## How the landing page is put together
 
