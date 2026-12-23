@@ -34,10 +34,31 @@ function signIn(clerk: Clerk): void {
   window.location.replace(url || ROUTES.signIn);
 }
 
+// The backend's public health route, served through Vercel (see vercel.json and
+// the project rewrite). It is the only backend path the site uses: it returns
+// `{"status":"ok"}` and nothing else. Anything other than that is "offline".
+const BACKEND_HEALTH_URL = '/backend/healthz';
+
+async function checkBackend(line: HTMLElement): Promise<void> {
+  try {
+    const res = await fetch(BACKEND_HEALTH_URL, {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(5000),
+    });
+    const body: unknown = res.ok ? await res.json() : null;
+    const ok = typeof body === 'object' && body !== null && (body as { status?: unknown }).status === 'ok';
+    line.textContent = ok ? 'octo’s backend is online.' : 'octo’s backend is offline right now. Try again in a minute.';
+  } catch {
+    line.textContent = 'octo’s backend is offline right now. Try again in a minute.';
+  }
+}
+
 function showSignedIn(clerk: Clerk): void {
   const root = show('connect-signed-in');
   const heading = root?.querySelector<HTMLElement>('#connect-head');
   if (heading) greet(heading, clerk.user?.firstName);
+  const backendLine = root?.querySelector<HTMLElement>('#connect-backend');
+  if (backendLine) void checkBackend(backendLine);
   // Sign-out lands on `/`: `afterSignOutUrl` is set once for every page in clerk.ts
   // (the UserButton's own `afterSignOutUrl` prop is gone from clerk-js v6).
   if (userSlot instanceof HTMLDivElement) clerk.mountUserButton(userSlot);
