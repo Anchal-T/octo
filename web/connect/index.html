@@ -3,11 +3,99 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>octo</title>
+    <title>connect your app to octo</title>
+    <meta name="description" content="Your next step with octo: connect the app you want it to look after." />
+    <meta name="robots" content="noindex" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
     <link rel="stylesheet" href="/src/octo/styles/main.css" />
+    <link rel="stylesheet" href="/src/octo/styles/connect.css" />
+    <noscript><style>.connect__loading { display: none; }</style></noscript>
   </head>
   <body>
-    <!-- connect: to be built -->
+    <a class="skip" href="#main">skip to content</a>
+    <div class="page connect">
+      <header class="connect__bar">
+        <div class="container connect__bar-inner">
+          <a class="connect__brand" href="/">
+            <svg class="octo-mark connect__brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3C7.6 3 5 6.2 5 10c0 2.4 1 4 2.4 5l-2.2 4.6c-.2.6.4 1 .9.6L8.8 17l.8 3.8c.1.6.9.6 1 0l.7-3.4h1.4l.7 3.4c.1.6.9.6 1 0l.8-3.8 2.7 3.2c.5.4 1.1 0 .9-.6L16.6 15c1.4-1 2.4-2.6 2.4-5 0-3.8-2.6-7-7-7z"/><circle cx="9.6" cy="9.8" r="1.1" style="fill:var(--eye)"/><circle cx="14.4" cy="9.8" r="1.1" style="fill:var(--eye)"/></svg>
+            <span>octo</span>
+          </a>
+          <!-- Clerk's UserButton is mounted here once Clerk says you're signed in. -->
+          <div class="connect__user" id="connect-user"></div>
+        </div>
+        <div class="sec-head" aria-hidden="true"><div class="container"></div></div>
+      </header>
+      <main id="main" class="connect__main">
+        <div class="container" id="connect-view">
+          <p class="connect__loading" role="status">loading…</p>
+          <noscript>
+            <section class="surface connect__card" aria-labelledby="connect-head">
+              <svg class="octo-mark connect__card-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3C7.6 3 5 6.2 5 10c0 2.4 1 4 2.4 5l-2.2 4.6c-.2.6.4 1 .9.6L8.8 17l.8 3.8c.1.6.9.6 1 0l.7-3.4h1.4l.7 3.4c.1.6.9.6 1 0l.8-3.8 2.7 3.2c.5.4 1.1 0 .9-.6L16.6 15c1.4-1 2.4-2.6 2.4-5 0-3.8-2.6-7-7-7z"/><circle cx="9.6" cy="9.8" r="1.1" style="fill:var(--eye)"/><circle cx="14.4" cy="9.8" r="1.1" style="fill:var(--eye)"/></svg>
+              <h1 class="connect__card-head" id="connect-head">connect your app to octo</h1>
+              <p class="connect__note">This page needs JavaScript to check you’re signed in.</p>
+              <div class="connect__actions">
+                <a class="btn btn--secondary" href="/">back to octo</a>
+                <a class="connect__link" href="https://github.com/Anchal-T/octo">follow along on github</a>
+              </div>
+            </section>
+          </noscript>
+        </div>
+      </main>
+      <div class="connect__art" aria-hidden="true">
+        <img class="tentacle tentacle--right connect__tentacle" src="/art/tentacle-curl.svg" width="280" height="510" alt="" aria-hidden="true" />
+      </div>
+    </div>
+
+    <!-- Shown when Clerk can't load, so nobody gets a broken page. -->
+    <template id="connect-unavailable">
+      <section class="surface connect__card" aria-labelledby="connect-head">
+        <svg class="octo-mark connect__card-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3C7.6 3 5 6.2 5 10c0 2.4 1 4 2.4 5l-2.2 4.6c-.2.6.4 1 .9.6L8.8 17l.8 3.8c.1.6.9.6 1 0l.7-3.4h1.4l.7 3.4c.1.6.9.6 1 0l.8-3.8 2.7 3.2c.5.4 1.1 0 .9-.6L16.6 15c1.4-1 2.4-2.6 2.4-5 0-3.8-2.6-7-7-7z"/><circle cx="9.6" cy="9.8" r="1.1" style="fill:var(--eye)"/><circle cx="14.4" cy="9.8" r="1.1" style="fill:var(--eye)"/></svg>
+        <h1 class="connect__card-head" id="connect-head">connect your app to octo</h1>
+        <p class="connect__note">Sign-in isn’t available right now. Try again in a minute.</p>
+        <div class="connect__actions">
+          <a class="btn btn--secondary" href="/">back to octo</a>
+        </div>
+      </section>
+    </template>
+
+    <!-- Shown once Clerk says you're signed in. connect.ts fills in your first name. -->
+    <template id="connect-signed-in">
+      <section class="connect__hello" aria-labelledby="connect-head">
+        <h1 class="h-section connect__head" id="connect-head">You’re <span class="accent">in</span>.</h1>
+        <p class="sub connect__sub">Next, connect the app you want octo to look after.</p>
+
+        <div class="surface connect__steps-card">
+          <ol class="connect__steps" role="list" aria-label="getting started">
+            <li class="connect__step connect__step--done">
+              <span class="connect__marker" aria-hidden="true"></span>
+              <p class="connect__step-title"><span class="connect__num" aria-hidden="true">01</span><span class="visually-hidden">Step 1: </span>Sign in</p>
+              <span class="connect__state">done</span>
+            </li>
+            <li class="connect__step connect__step--now" aria-current="step">
+              <span class="connect__marker" aria-hidden="true"></span>
+              <p class="connect__step-title"><span class="connect__num" aria-hidden="true">02</span><span class="visually-hidden">Step 2: </span>Pick your app<span class="visually-hidden">, up next</span></p>
+              <p class="connect__step-note">Connecting a GitHub repo isn’t open yet. Your account is ready, so you can pick your app as soon as it opens.</p>
+            </li>
+            <li class="connect__step connect__step--later">
+              <span class="connect__marker" aria-hidden="true"></span>
+              <p class="connect__step-title"><span class="connect__num" aria-hidden="true">03</span><span class="visually-hidden">Step 3: </span>octo gets to know it<span class="visually-hidden">, after that</span></p>
+            </li>
+          </ol>
+        </div>
+
+        <div class="connect__actions">
+          <a class="btn btn--secondary" href="/">back to octo</a>
+          <a class="connect__link" href="https://github.com/Anchal-T/octo">follow along on github</a>
+        </div>
+      </section>
+    </template>
+
+    <script type="module" src="/src/octo/ts/connect.ts"></script>
   </body>
 </html>
