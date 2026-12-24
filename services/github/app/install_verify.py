@@ -56,6 +56,20 @@ def _validate_credentials(client_id: str, client_secret: str) -> None:
         raise SettingsError("GITHUB_APP_CLIENT_SECRET must be set")
 
 
+async def _user_token_for_code(
+    http: httpx.AsyncClient,
+    settings: GithubSettings,
+    code: str,
+) -> str:
+    _validate_credentials(settings.app_client_id, settings.app_client_secret)
+    return await exchange_code(
+        http,
+        settings.app_client_id,
+        settings.app_client_secret,
+        code,
+    )
+
+
 async def exchange_code(
     http: httpx.AsyncClient,
     client_id: str,
@@ -175,6 +189,42 @@ async def list_installation_repositories(
     )
 
 
+def _verified_installation_from_item(item: dict) -> VerifiedInstallation | None:
+    if item.get("app_id") != OCTO_APP_ID:
+        return None
+    installation_id = item.get("id")
+    if isinstance(installation_id, bool) or not isinstance(installation_id, int):
+        raise InstallVerificationError("installation response was malformed")
+    account = item.get("account")
+    account_login = account.get("login", "") if isinstance(account, dict) else ""
+    return VerifiedInstallation(
+        installation_id=installation_id,
+        app_id=OCTO_APP_ID,
+        account_login=str(account_login or ""),
+    )
+
+
+def verified_repo_from_item(
+    installation: VerifiedInstallation,
+    item: dict,
+) -> VerifiedRepoInstallation:
+    item_repo_id = item.get("id")
+    item_full_name = item.get("full_name")
+    if (
+        isinstance(item_repo_id, bool)
+        or not isinstance(item_repo_id, int)
+        or not isinstance(item_full_name, str)
+    ):
+        raise InstallVerificationError("installation repository response was malformed")
+    return VerifiedRepoInstallation(
+        installation_id=installation.installation_id,
+        app_id=installation.app_id,
+        repo_id=item_repo_id,
+        repo_full_name=item_full_name,
+        account_login=installation.account_login,
+    )
+
+
 async def _verify_installation_with_token(
     http: httpx.AsyncClient,
     user_token: str,
@@ -182,16 +232,11 @@ async def _verify_installation_with_token(
 ) -> VerifiedInstallation:
     installations = await list_user_installations(http, user_token)
     for item in installations:
-        if item.get("id") == installation_id and item.get("app_id") == OCTO_APP_ID:
-            account = item.get("account")
-            account_login = (
-                account.get("login", "") if isinstance(account, dict) else ""
-            )
-            return VerifiedInstallation(
-                installation_id=installation_id,
-                app_id=OCTO_APP_ID,
-                account_login=str(account_login or ""),
-            )
+        if item.get("id") != installation_id:
+            continue
+        installation = _verified_installation_from_item(item)
+        if installation is not None:
+            return installation
     raise InstallVerificationError("installation not visible to this user")
 
 
@@ -201,13 +246,7 @@ async def verify_installation(
     code: str,
     installation_id: int,
 ) -> VerifiedInstallation:
-    _validate_credentials(settings.app_client_id, settings.app_client_secret)
-    user_token = await exchange_code(
-        http,
-        settings.app_client_id,
-        settings.app_client_secret,
-        code,
-    )
+    user_token = await _user_token_for_code(http, settings, code)
     return await _verify_installation_with_token(http, user_token, installation_id)
 
 
@@ -217,13 +256,7 @@ async def verify_installation_and_list_repositories(
     code: str,
     installation_id: int,
 ) -> VerifiedInstallationRepositories:
-    _validate_credentials(settings.app_client_id, settings.app_client_secret)
-    user_token = await exchange_code(
-        http,
-        settings.app_client_id,
-        settings.app_client_secret,
-        code,
-    )
+    user_token = await _user_token_for_code(http, settings, code)
     installation = await _verify_installation_with_token(
         http, user_token, installation_id
     )
@@ -234,6 +267,29 @@ async def verify_installation_and_list_repositories(
         installation=installation,
         repositories=repositories,
     )
+
+
+async def list_verified_repo_installations(
+    http: httpx.AsyncClient,
+    settings: GithubSettings,
+    code: str,
+) -> list[VerifiedRepoInstallation]:
+    user_token = await _user_token_for_code(http, settings, code)
+    installations = await list_user_installations(http, user_token)
+    verified_installations = [
+        installation
+        for item in installations
+        if (installation := _verified_installation_from_item(item)) is not None
+    ]
+    pairs: list[VerifiedRepoInstallation] = []
+    for installation in verified_installations:
+        repositories = await list_installation_repositories(
+            http, user_token, installation.installation_id
+        )
+        pairs.extend(
+            verified_repo_from_item(installation, item) for item in repositories
+        )
+    return pairs
 
 
 async def verify_repo_for_installation(
