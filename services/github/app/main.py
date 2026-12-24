@@ -31,7 +31,8 @@ from .connections import (
 )
 from .install_verify import (
     InstallVerificationError,
-    VerifiedRepoInstallation,
+    list_verified_repo_installations,
+    verified_repo_from_item,
     verify_installation_and_list_repositories,
     verify_repo_for_installation,
 )
@@ -54,7 +55,7 @@ def utc_now() -> datetime:
 
 
 class ConnectRepoRequest(BaseModel):
-    installation_id: int
+    installation_id: int | None = None
     code: str
     repo_id: int | None = None
     repo_full_name: str | None = None
@@ -311,13 +312,37 @@ def create_app(
     async def connect(request: Request, body: ConnectRepoRequest) -> dict[str, object]:
         active = _runtime(request)
         clerk_user_id = await _clerk_user_id(request, active)
+        if body.installation_id is None and (
+            body.repo_id is not None or body.repo_full_name is not None
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="send installation_id with the repo fields",
+            )
         if (body.repo_id is None) != (body.repo_full_name is None):
             raise HTTPException(
                 status_code=422,
                 detail="send both repo_id and repo_full_name, or neither",
             )
         try:
-            if body.repo_id is not None and body.repo_full_name is not None:
+            if body.installation_id is None:
+                pairs = await list_verified_repo_installations(
+                    active.github_http,
+                    active.settings,
+                    body.code,
+                )
+                if not pairs:
+                    raise HTTPException(
+                        status_code=422,
+                        detail="install octo on one repository",
+                    )
+                if len(pairs) > 1:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="choose exactly one repository for octo, then try again",
+                    )
+                verified = pairs[0]
+            elif body.repo_id is not None and body.repo_full_name is not None:
                 verified = await verify_repo_for_installation(
                     active.github_http,
                     active.settings,
@@ -343,23 +368,9 @@ def create_app(
                         status_code=409,
                         detail="choose exactly one repository on GitHub's install page",
                     )
-                item = listed.repositories[0]
-                item_repo_id = item.get("id")
-                item_full_name = item.get("full_name")
-                if (
-                    isinstance(item_repo_id, bool)
-                    or not isinstance(item_repo_id, int)
-                    or not isinstance(item_full_name, str)
-                ):
-                    raise InstallVerificationError(
-                        "installation repository response was malformed"
-                    )
-                verified = VerifiedRepoInstallation(
-                    installation_id=listed.installation.installation_id,
-                    app_id=listed.installation.app_id,
-                    repo_id=item_repo_id,
-                    repo_full_name=item_full_name,
-                    account_login=listed.installation.account_login,
+                verified = verified_repo_from_item(
+                    listed.installation,
+                    listed.repositories[0],
                 )
             record = connect_repo(
                 active.store,

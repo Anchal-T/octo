@@ -207,6 +207,12 @@ def _body_without_repo(**overrides) -> dict:
     return body
 
 
+def _body_code_only(**overrides) -> dict:
+    body = {"code": CODE}
+    body.update(overrides)
+    return body
+
+
 def _count_connections(runtime) -> int:
     with runtime.store.connection() as connection:
         return connection.execute(
@@ -692,3 +698,236 @@ async def test_code_exchanged_once_per_request_without_repo_fields(tmp_path):
     assert second.status_code == 200
     assert fake.oauth_requests == 2
     assert _count_connections(runtime) == 1
+
+
+@pytest.mark.anyio
+async def test_code_only_connect_records_the_only_visible_repo(tmp_path):
+    fake = FakeGithubConnections()
+    runtime = make_runtime(tmp_path, fake)
+    expected = {
+        "clerk_user_id": "user_1",
+        "installation_id": 9001,
+        "repo_id": 12345,
+        "repo_full_name": "Anchal-T/sqlparse",
+        "created_at": NOW.isoformat(),
+    }
+
+    async with serving(runtime, clerk_verifier=_fixed_verifier("user_1")) as client:
+        created = await client.post(
+            "/v1/connections",
+            json=_body_code_only(),
+            headers={"Authorization": "Bearer session"},
+        )
+        read = await client.get(
+            "/v1/connections/me", headers={"Authorization": "Bearer session"}
+        )
+
+    assert created.status_code == 200
+    assert created.json() == expected
+    assert read.status_code == 200
+    assert read.json() == expected
+    assert get_connection(runtime.store, "user_1") is not None
+    assert _count_connections(runtime) == 1
+    assert fake.oauth_requests == 1
+
+
+@pytest.mark.anyio
+async def test_code_only_connect_rejects_no_installations(tmp_path):
+    fake = FakeGithubConnections()
+    fake.installations = []
+    runtime = make_runtime(tmp_path, fake)
+
+    async with serving(runtime, clerk_verifier=_fixed_verifier("user_1")) as client:
+        response = await client.post(
+            "/v1/connections",
+            json=_body_code_only(),
+            headers={"Authorization": "Bearer session"},
+        )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "install octo on one repository"
+    assert get_connection(runtime.store, "user_1") is None
+    assert _count_connections(runtime) == 0
+    assert fake.oauth_requests == 1
+
+
+@pytest.mark.anyio
+async def test_code_only_connect_rejects_two_repos_in_one_installation(tmp_path):
+    fake = FakeGithubConnections()
+    fake.repositories[9001] = [
+        {"id": 12345, "full_name": "Anchal-T/sqlparse"},
+        {"id": 67890, "full_name": "Anchal-T/octo"},
+    ]
+    runtime = make_runtime(tmp_path, fake)
+
+    async with serving(runtime, clerk_verifier=_fixed_verifier("user_1")) as client:
+        response = await client.post(
+            "/v1/connections",
+            json=_body_code_only(),
+            headers={"Authorization": "Bearer session"},
+        )
+
+    assert response.status_code == 409
+    assert (
+        response.json()["detail"]
+        == "choose exactly one repository for octo, then try again"
+    )
+    assert get_connection(runtime.store, "user_1") is None
+    assert _count_connections(runtime) == 0
+    assert fake.oauth_requests == 1
+
+
+@pytest.mark.anyio
+async def test_code_only_connect_rejects_two_installations_each_with_one_repo(tmp_path):
+    fake = FakeGithubConnections()
+    fake.installations = [
+        {"id": 9001, "app_id": OCTO_APP_ID, "account": {"login": "Anchal-T"}},
+        {"id": 9002, "app_id": OCTO_APP_ID, "account": {"login": "Other-Org"}},
+    ]
+    fake.repositories[9002] = [{"id": 67890, "full_name": "Other-Org/octo"}]
+    runtime = make_runtime(tmp_path, fake)
+
+    async with serving(runtime, clerk_verifier=_fixed_verifier("user_1")) as client:
+        response = await client.post(
+            "/v1/connections",
+            json=_body_code_only(),
+            headers={"Authorization": "Bearer session"},
+        )
+
+    assert response.status_code == 409
+    assert (
+        response.json()["detail"]
+        == "choose exactly one repository for octo, then try again"
+    )
+    assert get_connection(runtime.store, "user_1") is None
+    assert _count_connections(runtime) == 0
+    assert fake.oauth_requests == 1
+
+
+@pytest.mark.anyio
+async def test_code_only_connect_ignores_installations_of_other_apps(tmp_path):
+    fake = FakeGithubConnections()
+    fake.installations = [
+        {
+            "id": 9001,
+            "app_id": OCTO_APP_ID + 1,
+            "account": {"login": "Anchal-T"},
+        }
+    ]
+    runtime = make_runtime(tmp_path, fake)
+
+    async with serving(runtime, clerk_verifier=_fixed_verifier("user_1")) as client:
+        response = await client.post(
+            "/v1/connections",
+            json=_body_code_only(),
+            headers={"Authorization": "Bearer session"},
+        )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "install octo on one repository"
+    assert get_connection(runtime.store, "user_1") is None
+    assert _count_connections(runtime) == 0
+    assert fake.oauth_requests == 1
+
+
+@pytest.mark.anyio
+async def test_code_exchanged_once_per_request_for_code_only_path(tmp_path):
+    fake = FakeGithubConnections()
+    runtime = make_runtime(tmp_path, fake)
+
+    async with serving(runtime, clerk_verifier=_fixed_verifier("user_1")) as client:
+        first = await client.post(
+            "/v1/connections",
+            json=_body_code_only(),
+            headers={"Authorization": "Bearer session"},
+        )
+        assert first.status_code == 200
+        assert fake.oauth_requests == 1
+        second = await client.post(
+            "/v1/connections",
+            json=_body_code_only(),
+            headers={"Authorization": "Bearer session"},
+        )
+
+    assert second.status_code == 200
+    assert fake.oauth_requests == 2
+    assert _count_connections(runtime) == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "body",
+    [
+        {
+            "code": CODE,
+            "repo_id": 12345,
+            "repo_full_name": "Anchal-T/sqlparse",
+        },
+        {"code": CODE, "repo_id": 12345},
+        {"code": CODE, "repo_full_name": "Anchal-T/sqlparse"},
+    ],
+)
+async def test_repo_fields_without_installation_id_are_rejected(tmp_path, body):
+    fake = FakeGithubConnections()
+    runtime = make_runtime(tmp_path, fake)
+
+    async with serving(runtime, clerk_verifier=_fixed_verifier("user_1")) as client:
+        response = await client.post(
+            "/v1/connections",
+            json=body,
+            headers={"Authorization": "Bearer session"},
+        )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "send installation_id with the repo fields"
+    assert get_connection(runtime.store, "user_1") is None
+    assert _count_connections(runtime) == 0
+    assert fake.oauth_requests == 0
+
+
+@pytest.mark.anyio
+async def test_code_only_connect_requires_a_clerk_session(tmp_path):
+    fake = FakeGithubConnections()
+    runtime = make_runtime(tmp_path, fake)
+
+    async with serving(runtime) as client:
+        missing = await client.post("/v1/connections", json=_body_code_only())
+        invalid = await client.post(
+            "/v1/connections",
+            json=_body_code_only(),
+            headers={"Authorization": "Bearer not-a-jwt"},
+        )
+
+    assert missing.status_code == 401
+    assert invalid.status_code == 401
+    assert get_connection(runtime.store, "user_1") is None
+    assert _count_connections(runtime) == 0
+    assert fake.oauth_requests == 0
+
+
+@pytest.mark.anyio
+async def test_code_only_connect_never_leaks_code_or_client_secret(tmp_path, caplog):
+    fake = FakeGithubConnections()
+    runtime = make_runtime(tmp_path, fake)
+
+    with caplog.at_level("DEBUG"):
+        async with serving(runtime, clerk_verifier=_fixed_verifier("user_1")) as client:
+            connected = await client.post(
+                "/v1/connections",
+                json=_body_code_only(),
+                headers={"Authorization": "Bearer session"},
+            )
+            fake.installations = []
+            rejected = await client.post(
+                "/v1/connections",
+                json=_body_code_only(),
+                headers={"Authorization": "Bearer session"},
+            )
+
+    assert connected.status_code == 200
+    assert rejected.status_code == 422
+    for response in (connected, rejected):
+        assert CODE not in response.text
+        assert CLIENT_SECRET not in response.text
+    assert CODE not in caplog.text
+    assert CLIENT_SECRET not in caplog.text
