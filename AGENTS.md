@@ -190,7 +190,7 @@ tables, sequences and contracts still apply, they just live inside services.
 | `code-index` | Split out of `memory` later | later |
 | `sandbox` | Split out of `workflow` later | later |
 | `intake` | PII scrub, taint, its own PII vault table; when signals beyond GitHub issues arrive | later |
-| `gateway` | **Dashboard is undecided** (Anchal will decide later). Reserved name only; don't build it | TBD |
+| `gateway` | **Public read-only feed for the website** (decided 2026-12-23): `GET /v1/public/feed` lists the issues the bot processed on the public fork, the PRs it opened and their evidence, read through `github` and `workflow` HTTP APIs and cached in memory. GET only: no write path, no approve button, no Restate handlers, no store. It is not a dashboard; whether a dashboard exists is still undecided (Anchal will decide later) | built 2026-12-23 |
 
 Start with the four phase-1 services. Split out the others only when their phase
 needs them; each already has a reserved name here.

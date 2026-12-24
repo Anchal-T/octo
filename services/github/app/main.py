@@ -10,13 +10,15 @@ import httpx
 from agentteam_contracts import (
     CommitStatusRequest,
     EvidenceCommentRequest,
+    GithubActivity,
     GithubWriteOutcome,
     OpenPrRequest,
     RepoHeadResponse,
 )
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 
+from .activity import ACTIVITY_MAX_ITEMS, ActivityReader
 from .auth import GithubAppTokenSource, StaticTokenSource, TokenSource
 from .clerk_auth import ClerkAuthError, ClerkJwtVerifier, ClerkVerifier
 from .client import GithubClient, GithubFailure
@@ -65,6 +67,7 @@ class Runtime:
     workflow: WorkflowClient
     github_http: httpx.AsyncClient
     workflow_http: httpx.AsyncClient
+    activity: ActivityReader
 
 
 async def close_runtime(runtime: Runtime) -> None:
@@ -125,6 +128,7 @@ def build_runtime(
         workflow=workflow,
         github_http=github_http,
         workflow_http=workflow_http,
+        activity=ActivityReader(store=store, github=github, repo=settings.repo),
     )
 
 
@@ -207,6 +211,14 @@ def create_app(
             )
             for row in active.store.list_issues(state=state)
         ]
+
+    @app.get("/v1/activity", response_model=GithubActivity)
+    async def activity(
+        request: Request,
+        limit: int = Query(default=20, ge=1, le=ACTIVITY_MAX_ITEMS),
+    ) -> GithubActivity:
+        """Processed issues and their PRs, newest first (read-only; feeds the gateway)."""
+        return await _runtime(request).activity.read(limit)
 
     @app.post("/v1/poll/once", response_model=CycleSummary)
     async def poll_once(request: Request) -> CycleSummary:

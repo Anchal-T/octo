@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
@@ -9,7 +10,15 @@ from typing import Any
 import httpx
 from agentteam_common import Settings, stable_id, workflow_key
 from agentteam_common.ids import issue_run_v2_prefix
-from agentteam_contracts import IssueRunResultV2, OperatorRunStatus, RunSpend
+from agentteam_contracts import (
+    FeedTriage,
+    IssueRunResultV2,
+    OperatorRunStatus,
+    RunProgress,
+    RunSpend,
+)
+from agentteam_contracts.feed import RunStep
+from pydantic import ValidationError
 
 from .checkpoints import SandboxCheckpoints
 from .models.ledger import COUNTED_STATES_SQL
@@ -194,11 +203,9 @@ def _live_status(
     return {**details, "state": "running"}
 
 
-def inspect_run(
-    client: httpx.Client, settings: Settings, issue_id: str, attempt: int
-) -> OperatorRunStatus | None:
-    key = workflow_key(issue_id, attempt)
-    admin_url = os.getenv("RESTATE_ADMIN_URL", "http://127.0.0.1:9070").rstrip("/")
+def _invocations(
+    client: httpx.Client, admin_url: str, key: str
+) -> list[dict[str, Any]]:
     invocations = _query(
         client,
         admin_url,
@@ -210,6 +217,107 @@ def inspect_run(
     )
     if len(invocations) > 1:
         raise ValueError("Restate returned multiple invocations for the workflow key")
+    return invocations
+
+
+_LIVE_STATES = {"running", "timed_wait", "awaiting_approval", "suspended", "paused"}
+
+
+def _current_step(
+    client: httpx.Client, admin_url: str, invocation_id: str
+) -> RunStep | None:
+    """Name the pipeline step from the journal entries the v2 run has reached.
+
+    Each round opens with a `open-round:<seq>` run entry (1 triage, 2 reproduce,
+    then fix and test alternate) and the PR step starts at `open-pr:<n>`. These
+    names are part of the journal, so they cannot change for in-flight runs.
+    """
+    rows = _query(
+        client,
+        admin_url,
+        "SELECT name FROM sys_journal "
+        f"WHERE id = {_sql_text(invocation_id)} "
+        "AND (name LIKE 'open-round:%' OR name LIKE 'open-pr:%')",
+    )
+    names = [str(row.get("name") or "") for row in rows]
+    if any(name.startswith("open-pr:") for name in names):
+        return "pull_request"
+    seqs = [
+        int(matched.group(1))
+        for name in names
+        if (matched := re.fullmatch(r"open-round:([1-9][0-9]*)", name))
+    ]
+    if not seqs:
+        return None
+    seq = max(seqs)
+    if seq == 1:
+        return "triage"
+    if seq == 2:
+        return "reproduce"
+    return "fix" if seq % 2 == 1 else "test"
+
+
+def _recorded_triage(
+    client: httpx.Client, memory_url: str, issue_id: str, attempt: int
+) -> FeedTriage | None:
+    """Read the triager's route_issue proposal for this attempt from memory."""
+    proposal_id = stable_id(
+        "prop", f"{issue_run_v2_prefix(issue_id, attempt)}:triage-proposal:1"
+    )
+    response = client.get(f"{memory_url.rstrip('/')}/v1/proposals/{proposal_id}")
+    if response.status_code == 404:
+        return None
+    response.raise_for_status()
+    proposal = response.json()
+    if not isinstance(proposal, dict) or proposal.get("op") != "route_issue":
+        return None
+    payload = proposal.get("payload")
+    triage = payload.get("triage") if isinstance(payload, dict) else None
+    if not isinstance(triage, dict):
+        return None
+    try:
+        return FeedTriage(
+            kind=triage.get("kind"),
+            priority=triage.get("priority"),
+            area=triage.get("area"),
+        )
+    except ValidationError:
+        return None
+
+
+def inspect_progress(
+    client: httpx.Client, settings: Settings, issue_id: str, attempt: int
+) -> RunProgress | None:
+    """Public-safe progress of one v2 run attempt: state, step and triage only."""
+    key = workflow_key(issue_id, attempt)
+    admin_url = os.getenv("RESTATE_ADMIN_URL", "http://127.0.0.1:9070").rstrip("/")
+    invocations = _invocations(client, admin_url, key)
+    state = outcome = step = None
+    if invocations:
+        live = _live_status(client, settings, admin_url, key, invocations[0])
+        state = live["state"]
+        outcome = live.get("outcome")
+        if state in _LIVE_STATES:
+            step = _current_step(client, admin_url, invocations[0]["id"])
+    triage = _recorded_triage(client, settings.memory_url, issue_id, attempt)
+    if not invocations and triage is None:
+        return None
+    return RunProgress(
+        issue_id=issue_id,
+        attempt=attempt,
+        state=state,
+        outcome=outcome,
+        step=step,
+        triage=triage,
+    )
+
+
+def inspect_run(
+    client: httpx.Client, settings: Settings, issue_id: str, attempt: int
+) -> OperatorRunStatus | None:
+    key = workflow_key(issue_id, attempt)
+    admin_url = os.getenv("RESTATE_ADMIN_URL", "http://127.0.0.1:9070").rstrip("/")
+    invocations = _invocations(client, admin_url, key)
     spend = _spend(settings, issue_id, attempt)
     checkpoints = (
         SandboxCheckpoints(settings.sandbox_checkpoint_dir, key).history()
