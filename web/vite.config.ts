@@ -45,9 +45,27 @@ function trailingSlash(): Plugin {
   };
 }
 
+// Local dev only: with BACKEND_DEV_URL set (e.g. http://127.0.0.1:8003), send
+// `/backend/...` to that backend and strip the `/backend` prefix. Unset leaves
+// the server config exactly as before.
+const backendDevUrl = process.env.BACKEND_DEV_URL;
+
 export default defineConfig({
   appType: 'mpa',
   plugins: [htmlIncludes(), trailingSlash()],
+  ...(backendDevUrl
+    ? {
+        server: {
+          proxy: {
+            '/backend': {
+              target: backendDevUrl,
+              changeOrigin: true,
+              rewrite: (path: string) => path.replace(/^\/backend/, ''),
+            },
+          },
+        },
+      }
+    : {}),
   build: {
     rollupOptions: {
       input: {

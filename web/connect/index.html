@@ -76,10 +76,14 @@
               <p class="connect__step-title"><span class="connect__num" aria-hidden="true">01</span><span class="visually-hidden">Step 1: </span>Sign in</p>
               <span class="connect__state">done</span>
             </li>
-            <li class="connect__step connect__step--now" aria-current="step">
+            <li class="connect__step connect__step--now" aria-current="step" id="connect-step">
               <span class="connect__marker" aria-hidden="true"></span>
               <p class="connect__step-title"><span class="connect__num" aria-hidden="true">02</span><span class="visually-hidden">Step 2: </span>Pick your app<span class="visually-hidden">, up next</span></p>
-              <p class="connect__step-note">Connecting a GitHub repo isn’t open yet. Your account is ready, so you can pick your app as soon as it opens.</p>
+              <span class="connect__state" id="connect-step-state"></span>
+              <div class="connect__step-detail">
+                <p class="connect__step-note" id="connect-status" role="status" aria-live="polite">Checking your repo connection…</p>
+                <div class="connect__actions connect__step-action" id="connect-action"></div>
+              </div>
             </li>
             <li class="connect__step connect__step--later">
               <span class="connect__marker" aria-hidden="true"></span>
