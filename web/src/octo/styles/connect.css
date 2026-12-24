@@ -1,0 +1,155 @@
+@import url("./main.css");
+/* connect page styles. Linked from connect/index.html only, after main.css.
+   /connect/ is where people land after signing in or up: a greeting, the three
+   steps from the landing page as a short vertical list with step 02 current, and
+   a plain note that connecting a repo isn't open yet. */
+.connect {
+  --connect-bar: 71px;
+  --connect-w: 520px;
+  --connect-card-w: 440px;
+  --connect-dot: 12px;
+  --connect-line: 26px;        /* line height of a step title; dots sit on its centre */
+  --connect-step-pad: 14px;
+  --connect-ring-later: color-mix(in oklab, var(--muted) 55%, var(--rule));
+  --connect-halo: color-mix(in oklab, var(--accent) 14%, var(--card));
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  min-height: 100svh;
+}
+
+/* Top bar: the wordmark home on the left, Clerk's UserButton on the right, then a
+   full-width hairline with crosshairs at the rails (.sec-head). */
+.connect__bar { position: relative; z-index: 3; }
+.connect__bar-inner {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-md);
+  height: var(--connect-bar);
+}
+.connect__brand {
+  display: inline-flex; align-items: center; gap: var(--space-xs);
+  font: 600 1.375rem/1 var(--font-sans); letter-spacing: -0.02em; color: var(--ink); text-decoration: none;
+  border-radius: var(--radius-sm);
+}
+.connect__brand:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
+.connect__brand-mark { width: 30px; height: 30px; }
+/* Holds the UserButton's place so the bar doesn't shift when it mounts. */
+.connect__user { display: flex; align-items: center; justify-content: flex-end; min-width: 32px; min-height: 32px; }
+
+.connect__main {
+  position: relative; z-index: 2; flex: 1;
+  display: grid; align-items: center;
+  padding-block: var(--space-3xl) var(--space-4xl);
+}
+
+.connect__loading { font: 400 var(--text-xs)/1.4 var(--font-mono); color: var(--muted); text-align: center; }
+
+/* Note card: JavaScript off, or Clerk couldn't load. Same look as the sign-in page. */
+.connect__card {
+  display: flex; flex-direction: column; align-items: center;
+  width: 100%; max-width: var(--connect-card-w); margin-inline: auto;
+  padding: var(--space-2xl) var(--space-xl) var(--space-xl);
+  text-align: center;
+}
+.connect__card-mark { width: 48px; height: 48px; --eye: var(--card); }
+.connect__card-head {
+  margin-top: 20px;
+  font-size: clamp(1.75rem, 1vw + 1.3rem, 2rem); font-weight: 500; line-height: 1.1; letter-spacing: var(--tracking-tight);
+}
+.connect__note { max-width: 34ch; margin-top: var(--space-sm); font-size: var(--text-md); line-height: 1.55; color: var(--muted); text-wrap: balance; }
+
+/* Signed in */
+.connect__hello { display: flex; flex-direction: column; align-items: center; }
+.connect__head { overflow-wrap: anywhere; }
+.connect__sub { margin-top: var(--space-md); }
+
+.connect__steps-card {
+  width: 100%; max-width: var(--connect-w);
+  margin-top: var(--space-2xl);
+  padding: calc(var(--space-lg) - var(--connect-step-pad)) var(--space-xl);
+}
+.connect__step {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--connect-dot) minmax(0, 1fr) auto;
+  column-gap: var(--space-md);
+  align-items: start;
+  padding-block: var(--connect-step-pad);
+}
+/* The thread between dots: from this dot's centre to the next one's. Violet once done. */
+.connect__step:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--connect-dot) / 2 - 0.5px);
+  top: calc(var(--connect-step-pad) + var(--connect-line) / 2);
+  bottom: calc(-1 * (var(--connect-step-pad) + var(--connect-line) / 2));
+  width: 1px;
+  background: var(--rule);
+}
+.connect__step--done:not(:last-child)::before { background: var(--accent); }
+
+.connect__marker {
+  position: relative; z-index: 1;
+  grid-column: 1; grid-row: 1;
+  width: var(--connect-dot); height: var(--connect-dot);
+  margin-top: calc((var(--connect-line) - var(--connect-dot)) / 2);
+  border-radius: 50%;
+  background: var(--card);
+  box-shadow: inset 0 0 0 2px var(--connect-ring-later);
+}
+.connect__step--done .connect__marker { background: var(--accent); box-shadow: none; }
+.connect__step--now .connect__marker { box-shadow: inset 0 0 0 2px var(--accent), 0 0 0 4px var(--connect-halo); }
+
+.connect__step-title {
+  grid-column: 2; grid-row: 1;
+  font-size: var(--text-lead); font-weight: 500; line-height: var(--connect-line); letter-spacing: -0.01em;
+  overflow-wrap: break-word;
+}
+.connect__num {
+  display: inline-block; min-width: 2.25em;
+  font: 500 var(--text-2xs)/1 var(--font-mono); letter-spacing: 0; color: var(--accent);
+}
+.connect__step--later .connect__step-title,
+.connect__step--later .connect__num { color: var(--muted); }
+
+.connect__state {
+  grid-column: 3; grid-row: 1;
+  font: 400 var(--text-label)/var(--connect-line) var(--font-mono); color: var(--muted);
+}
+
+/* The honest state of step 02. */
+.connect__step-note {
+  grid-column: 2 / -1;
+  margin-top: var(--space-xs);
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-sm);
+  background: var(--tint-soft);
+  font-size: var(--text-sm); line-height: 1.55; color: var(--muted);
+  text-wrap: pretty;
+}
+
+.connect__actions {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+  gap: var(--space-sm) var(--space-lg);
+  margin-top: var(--space-xl);
+}
+.connect__link { font-size: var(--text-md); font-weight: 500; color: var(--accent); border-radius: 2px; }
+.connect__link:hover { color: var(--accent-hover); }
+.connect__link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* One decorative curl in the bottom-right corner, bleeding off the bottom. */
+.connect__art { position: absolute; inset: 0; z-index: 1; overflow: hidden; pointer-events: none; }
+.connect__tentacle { right: 4px; bottom: -150px; width: 222px; height: 403px; }
+
+@media (max-width: 1024px) {
+  .connect__art { display: none; }
+}
+
+@media (max-width: 600px) {
+  .connect { --connect-step-pad: 12px; }
+  .connect__main { padding-block: var(--space-2xl); }
+  .connect__card { padding: var(--space-xl) var(--space-lg) var(--space-lg); }
+  .connect__steps-card { padding-inline: var(--space-lg); }
+  .connect__step { column-gap: var(--space-sm); }
+  .connect__step-title { font-size: var(--text-md); }
+  .connect__step-note { padding: var(--space-sm); }
+}

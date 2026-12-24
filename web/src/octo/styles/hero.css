@@ -1,0 +1,97 @@
+/* hero section styles. */
+.hero {
+  /* section-local values from the approved design */
+  --hero-sub: 1.1875rem;        /* 19px sub */
+  --hero-demo-gap: 29px;        /* hairline at y 470 -> panel top at y 500 */
+  --hero-demo-tuck: 30px;       /* the hero's lower edge cuts the panel's last 30px, as in the design */
+  --hero-tentacle-drop: 13px;   /* tentacle tops sit 13px below the panel's top */
+  --hero-tentacle-edge: -24px;  /* how far past the screen edge a tentacle may go */
+  overflow: clip;
+}
+
+.hero__intro {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-block: 18px 8px;
+  text-align: center;
+}
+
+/* "octo is open source" pill, links to the repo */
+.hero__pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-pill);
+  background: var(--card);
+  color: var(--ink);
+  font-size: var(--text-xs);
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.hero__pill:hover { border-color: color-mix(in oklab, var(--ink) 25%, var(--rule)); }
+.hero__pill:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.hero__pill-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--ink);
+  color: var(--card);
+  transition: transform var(--dur-short) var(--ease-out);
+}
+.hero__pill:hover .hero__pill-icon { transform: translate(1px, -1px); }
+
+.hero__title { margin-top: 17px; line-height: round(1.04em, 1px); } /* whole-pixel lines keep the hairline sharp */
+.hero__sub { max-width: 27.5em; margin-top: 23px; font-size: var(--hero-sub); line-height: round(1.47em, 1px); }
+.hero__actions { margin-top: var(--space-md); }
+
+/* The animated panel and the two tentacles beside it */
+.hero__stage {
+  display: flow-root;           /* keeps the panel's negative margin inside, so the hero ends 30px above the panel's bottom */
+  position: relative;
+  padding-top: var(--hero-demo-gap);
+}
+.hero__demo {
+  position: relative;
+  z-index: 1;                   /* above the tentacles */
+  width: min(880px, 100% - 2 * var(--gutter));
+  margin-inline: auto;
+  margin-bottom: calc(-1 * var(--hero-demo-tuck));
+}
+.hero__tentacle {
+  top: calc(var(--hero-demo-gap) + var(--hero-tentacle-drop));
+  width: 280px;
+  height: auto;
+  max-width: none;
+}
+/* Anchored to the page centre so they stay beside the 880px panel on wide screens;
+   below 1440 they stop at the screen edge and tuck behind the panel instead of sliding off. */
+.hero__tentacle--left { left: max(calc(50% - 716px), var(--hero-tentacle-edge)); }
+.hero__tentacle--right { right: max(calc(50% - 716px), var(--hero-tentacle-edge)); }
+
+@media (min-width: 1100px) {
+  .hero__demo { min-height: 430px; }
+}
+
+@media (max-width: 1099.98px) {
+  .hero { --hero-demo-tuck: 0px; }
+  .hero__tentacle { display: none; }
+  .hero__stage { padding-bottom: var(--space-3xl); }
+}
+
+@media (max-width: 600px) {
+  .hero { --hero-demo-gap: var(--space-lg); }
+  .hero__intro { padding: var(--space-xl) var(--space-xs); }
+  .hero__stage { padding-bottom: var(--space-2xl); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero__pill-icon { transition: none; }
+  .hero__pill:hover .hero__pill-icon { transform: none; }
+}

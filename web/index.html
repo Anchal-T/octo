@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>octo keeps the app you built working</title>
+    <meta
+      name="description"
+      content="octo uses your app like a real person, catches what breaks and fixes it. You just say yes."
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/src/octo/styles/main.css" />
+    <script>document.documentElement.classList.add('js');</script>
+  </head>
+  <body>
+    <a class="skip" href="#main">skip to content</a>
+    <div class="page">
+      <!-- include: src/octo/partials/nav.html -->
+      <main id="main">
+        <!-- include: src/octo/partials/hero.html -->
+        <!-- include: src/octo/partials/watches.html -->
+        <!-- include: src/octo/partials/fixes.html -->
+        <!-- include: src/octo/partials/safe.html -->
+        <!-- include: src/octo/partials/start.html -->
+        <!-- include: src/octo/partials/close.html -->
+      </main>
+      <!-- include: src/octo/partials/footer.html -->
+    </div>
+    <script type="module" src="/src/octo/main.ts"></script>
+  </body>
+</html>

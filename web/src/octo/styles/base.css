@@ -1,0 +1,94 @@
+/* Shared base and components. Owned by the integrator. */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { overflow-x: clip; }
+html { scroll-behavior: smooth; scroll-padding-top: var(--space-4xl); -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--paper); color: var(--ink);
+  font: 400 var(--text-md)/1.55 var(--font-sans);
+  -webkit-font-smoothing: antialiased; font-synthesis: none; text-rendering: optimizeLegibility;
+}
+h1, h2, h3, p, figure, ul, ol, dl, dd { margin: 0; }
+ul, ol { padding: 0; list-style: none; }
+img, svg { display: block; max-width: 100%; }
+a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: 0.18em; }
+button { font: inherit; color: inherit; }
+::selection { background: var(--tint); color: var(--ink); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+[hidden] { display: none !important; }
+
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.skip { position: absolute; left: var(--space-md); top: -100px; z-index: var(--z-toast); padding: var(--space-xs) var(--space-md); border-radius: var(--radius-sm); background: var(--ink); color: var(--paper); text-decoration: none; }
+.skip:focus-visible { top: var(--space-md); }
+
+/* The page: a centred container with hairline rails at its edges, top to bottom. */
+.page { position: relative; }
+.page::before, .page::after {
+  content: ""; position: absolute; top: 0; bottom: 0; width: 1px; background: var(--rule); pointer-events: none; z-index: 0;
+}
+.page::before { left: max(var(--gutter), calc(50% - var(--container) / 2)); }
+.page::after { right: max(var(--gutter), calc(50% - var(--container) / 2)); }
+.container { position: relative; width: min(var(--container), 100% - 2 * var(--gutter)); margin-inline: auto; }
+main > section { position: relative; z-index: 1; }
+
+/* Section start: a full-width hairline, accent crosshairs where it meets the rails,
+   and a small bracket label under it. Markup:
+   <div class="sec-head" aria-hidden="true"><div class="container"><span class="sec-head__label">[ 01 / 05 ]&emsp;what it watches</span></div></div> */
+.sec-head { position: relative; border-top: 1px solid var(--rule); }
+.sec-head .container::before, .sec-head .container::after {
+  content: ""; position: absolute; top: -7px; width: 13px; height: 13px;
+  background: linear-gradient(var(--accent), var(--accent)) center / 13px 1px no-repeat, linear-gradient(var(--accent), var(--accent)) center / 1px 13px no-repeat;
+}
+.sec-head .container::before { left: -6px; }
+.sec-head .container::after { right: -7px; }
+.sec-head__label {
+  display: inline-flex; align-items: center; gap: var(--space-sm); margin-top: var(--space-lg);
+  font: 400 var(--text-label)/1 var(--font-mono); color: var(--muted); white-space: pre;
+}
+.sec-head__label::before { content: ""; width: 2px; height: 16px; background: var(--accent); margin-left: -1px; }
+
+/* Centred section heads */
+.h-section, .h-hero { font-weight: 500; letter-spacing: var(--tracking-tight); line-height: 1.04; text-align: center; text-wrap: balance; margin-inline: auto; overflow-wrap: break-word; min-width: 0; }
+.h-section { font-size: var(--text-section); max-width: 18ch; }
+.h-hero { font-size: var(--text-hero); max-width: 22ch; }
+.accent { color: var(--accent); }
+.sub { max-width: 46ch; margin: var(--space-lg) auto 0; font-size: var(--text-lead); line-height: 1.5; color: var(--muted); text-align: center; text-wrap: pretty; }
+.mono { font-family: var(--font-mono); }
+.label { font: 400 var(--text-label)/1.4 var(--font-mono); color: var(--muted); }
+.caption { margin-top: var(--space-md); font-size: var(--text-xs); color: var(--muted); }
+
+/* Buttons: all eight states */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-xs);
+  min-height: 48px; padding: 0 20px; border: 1px solid transparent; border-radius: var(--radius-md);
+  font: 600 var(--text-md)/1 var(--font-sans); white-space: nowrap; text-decoration: none; cursor: pointer;
+  transition: background-color var(--dur-short) var(--ease-out), border-color var(--dur-short) var(--ease-out), transform var(--dur-micro) var(--ease-out);
+}
+.btn:active { transform: translateY(1px); }
+.btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.btn:disabled, .btn[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; transform: none; }
+.btn--primary { background: var(--accent); color: var(--accent-ink); }
+.btn--primary:hover { background: var(--accent-hover); }
+.btn--secondary { background: var(--card); color: var(--ink); border-color: var(--rule); font-weight: 500; }
+.btn--secondary:hover { border-color: color-mix(in oklab, var(--ink) 25%, var(--rule)); }
+.btn--sm { min-height: 36px; padding: 0 14px; border-radius: var(--radius-sm); font-size: var(--text-sm); font-weight: 500; }
+.btn-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+
+/* Status pills */
+.pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: var(--radius-pill); font: 500 var(--text-2xs)/1.3 var(--font-sans); white-space: nowrap; }
+.pill--live { color: var(--live); background: color-mix(in oklab, var(--live) 12%, transparent); }
+.pill--err { color: var(--err); background: color-mix(in oklab, var(--err) 12%, transparent); }
+
+/* Raised surface (cards, mini screens) */
+.surface { background: var(--card); border: 1px solid var(--rule); border-radius: var(--radius-lg); box-shadow: var(--shadow-card); }
+
+/* The octo mark (inline SVG, colour from currentColor, eyes from --eye) */
+.octo-mark { width: 24px; height: 24px; flex-shrink: 0; color: var(--ink); --eye: var(--paper); }
+
+/* Decorative tentacle art (see public/art/) */
+.tentacle { position: absolute; pointer-events: none; user-select: none; }
+.tentacle--right { transform: scaleX(-1); }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+}

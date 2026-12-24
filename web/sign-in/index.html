@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>sign in to octo</title>
+    <meta
+      name="description"
+      content="Sign in to octo, then connect the app you want octo to look after."
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/src/octo/styles/sign-in.css" />
+  </head>
+  <body>
+    <a class="skip" href="#main">skip to content</a>
+    <div class="page signin">
+      <header class="signin__bar">
+        <div class="container signin__bar-inner">
+          <a class="signin__brand" href="/">
+            <svg class="octo-mark signin__brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3C7.6 3 5 6.2 5 10c0 2.4 1 4 2.4 5l-2.2 4.6c-.2.6.4 1 .9.6L8.8 17l.8 3.8c.1.6.9.6 1 0l.7-3.4h1.4l.7 3.4c.1.6.9.6 1 0l.8-3.8 2.7 3.2c.5.4 1.1 0 .9-.6L16.6 15c1.4-1 2.4-2.6 2.4-5 0-3.8-2.6-7-7-7z"/><circle cx="9.6" cy="9.8" r="1.1" style="fill:var(--eye)"/><circle cx="14.4" cy="9.8" r="1.1" style="fill:var(--eye)"/></svg>
+            <span>octo</span>
+          </a>
+        </div>
+        <div class="sec-head" aria-hidden="true"><div class="container"></div></div>
+      </header>
+      <main id="main" class="signin__main">
+        <div class="container">
+          <section class="auth" aria-labelledby="auth-head">
+            <div class="auth__head">
+              <h1 class="auth__title" id="auth-head">sign in to octo</h1>
+              <p class="auth__lede">Pick a way to sign in. Then connect the app you want octo to look after.</p>
+            </div>
+            <div class="auth__slot">
+              <div class="auth__state" aria-live="polite">
+                <p class="auth__loading" data-auth-loading hidden>loading sign-in…</p>
+                <div class="surface auth__note" data-auth-fallback hidden>
+                  <p class="auth__note-text">Sign-in isn’t available right now. Try again in a minute.</p>
+                  <div class="auth__actions">
+                    <a class="btn btn--secondary" href="/">back to octo</a>
+                    <a class="auth__link" href="https://github.com/Anchal-T/octo">follow along on github</a>
+                  </div>
+                </div>
+              </div>
+              <div class="auth__mount" data-auth="sign-in"></div>
+              <noscript>
+                <div class="surface auth__note">
+                  <p class="auth__note-text">Signing in to octo needs JavaScript.</p>
+                </div>
+              </noscript>
+            </div>
+          </section>
+        </div>
+      </main>
+      <div class="signin__art" aria-hidden="true">
+        <img class="tentacle tentacle--right signin__tentacle" src="/art/tentacle-curl.svg" width="280" height="510" alt="" aria-hidden="true" />
+      </div>
+    </div>
+    <script type="module" src="/src/octo/ts/auth-page.ts"></script>
+  </body>
+</html>

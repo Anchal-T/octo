@@ -52,6 +52,8 @@ class GithubSettings:
     app_id: str = ""
     app_private_key: str = field(default="", repr=False)
     app_private_key_path: str = ""
+    app_client_id: str = ""
+    app_client_secret: str = field(default="", repr=False)
     app_installation_id: int | None = None
     approvers: tuple[str, ...] = ()
     repo: str = ""
@@ -64,6 +66,8 @@ class GithubSettings:
     max_starts_per_day: int = 10
     body_max_chars: int = 8000
     process_own_issues: bool = False
+    clerk_jwks_url: str = ""
+    clerk_issuer: str = ""
 
     @property
     def auth_mode(self) -> Literal["app", "pat", "none"]:
@@ -137,6 +141,8 @@ class GithubSettings:
         app_id = source.get("GITHUB_APP_ID", "").strip()
         app_private_key = source.get("GITHUB_APP_PRIVATE_KEY", "")
         app_private_key_path = source.get("GITHUB_APP_PRIVATE_KEY_PATH", "").strip()
+        app_client_id = source.get("GITHUB_APP_CLIENT_ID", "").strip()
+        app_client_secret = source.get("GITHUB_APP_CLIENT_SECRET", "")
         has_app = bool(
             app_id
             or app_private_key.strip()
@@ -161,6 +167,8 @@ class GithubSettings:
             app_id=app_id,
             app_private_key=app_private_key,
             app_private_key_path=app_private_key_path,
+            app_client_id=app_client_id,
+            app_client_secret=app_client_secret,
             app_installation_id=app_installation_id,
             approvers=approvers,
             repo=source.get("GITHUB_REPO", ""),
@@ -175,6 +183,8 @@ class GithubSettings:
             max_starts_per_day=max_starts_per_day,
             body_max_chars=body_max_chars,
             process_own_issues=process_own_issues,
+            clerk_jwks_url=source.get("CLERK_JWKS_URL", "").strip(),
+            clerk_issuer=source.get("CLERK_ISSUER", "").strip(),
         )
 
     def validate_for_start(self) -> None:

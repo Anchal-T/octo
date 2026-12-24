@@ -236,6 +236,7 @@ agent-team/
       Dockerfile
       pyproject.toml
   eval/            # offline replay and metrics; calls services over HTTP
+  web/             # the public website: a static Vite site, deployed on Vercel (Root Directory `web`)
   deploy/
     compose.yaml   # XTDB, Restate server and all services for local dev
   AGENTS.md

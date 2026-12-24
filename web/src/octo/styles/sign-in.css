@@ -1,0 +1,75 @@
+@import url("./main.css");
+/* Sign-in and sign-up page styles. Linked from sign-in/index.html and
+   sign-up/index.html, after main.css. Both pages are the same shell: a top bar,
+   a short head, then Clerk's <SignIn /> or <SignUp /> mounted by
+   src/octo/ts/auth-page.ts (or an honest note when Clerk can't load).
+   Clerk's own card is styled by octoAppearance (clerk-theme.ts), not here. */
+.signin {
+  --signin-bar: 71px;
+  --auth-w: 440px;          /* the column: head, Clerk's card, notes */
+  --auth-slot-min: 28rem;   /* room held for Clerk's card while it loads, so the head doesn't jump */
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  min-height: 100svh;
+}
+
+/* Top bar: the wordmark, then a full-width hairline with crosshairs at the rails (.sec-head). */
+.signin__bar { position: relative; z-index: 2; }
+.signin__bar-inner { display: flex; align-items: center; height: var(--signin-bar); }
+.signin__brand {
+  display: inline-flex; align-items: center; gap: var(--space-xs);
+  font: 600 1.375rem/1 var(--font-sans); letter-spacing: -0.02em; color: var(--ink); text-decoration: none;
+  border-radius: var(--radius-sm);
+}
+.signin__brand:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
+/* Two classes so it beats base .octo-mark (24px) in the build too, where Vite
+   links this file before main.css. */
+.signin__brand .signin__brand-mark { width: 30px; height: 30px; }
+
+.signin__main { position: relative; z-index: 2; flex: 1; display: grid; align-items: center; padding-block: var(--space-3xl); }
+
+/* The column */
+.auth { display: flex; flex-direction: column; align-items: center; width: 100%; max-width: var(--auth-w); margin-inline: auto; }
+.auth__head { text-align: center; }
+.auth__title {
+  font-size: clamp(1.75rem, 1vw + 1.3rem, 2rem); font-weight: 500; line-height: 1.1; letter-spacing: var(--tracking-tight);
+  text-wrap: balance;
+}
+.auth__lede { max-width: 36ch; margin: var(--space-sm) auto 0; font-size: var(--text-md); line-height: 1.55; color: var(--muted); text-wrap: pretty; }
+
+/* Where Clerk's component goes. While the loading line shows, hold roughly the
+   card's height; once Clerk renders, the slot is just the card. */
+.auth__slot { display: flex; flex-direction: column; align-items: center; width: 100%; margin-top: var(--space-xl); }
+.auth__slot:has(.auth__loading:not([hidden])) { min-height: var(--auth-slot-min); }
+.auth__state { display: flex; flex-direction: column; align-items: center; width: 100%; }
+.auth__mount { display: flex; justify-content: center; width: 100%; min-width: 0; }
+.auth__slot > noscript { display: block; width: 100%; }
+
+.auth__loading { padding-block: var(--space-xl); font-size: var(--text-sm); color: var(--muted); text-align: center; }
+
+/* The notes that stand in for Clerk's card: no JavaScript, or Clerk unavailable. */
+.auth__note {
+  display: flex; flex-direction: column; align-items: center; gap: var(--space-lg);
+  width: 100%; padding: var(--space-xl) var(--space-lg);
+  text-align: center;
+}
+.auth__note-text { max-width: 36ch; font-size: var(--text-md); line-height: 1.55; color: var(--ink); text-wrap: balance; }
+.auth__actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--space-sm) var(--space-lg); }
+.auth__link { font-size: var(--text-md); font-weight: 500; color: var(--accent); border-radius: 2px; }
+.auth__link:hover { color: var(--accent-hover); }
+.auth__link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* One decorative curl in the bottom-right corner, bleeding off the bottom. */
+.signin__art { position: absolute; inset: 0; z-index: 1; overflow: hidden; pointer-events: none; }
+.signin__tentacle { right: 4px; bottom: -150px; width: 222px; height: 403px; }
+
+@media (max-width: 1024px) {
+  .signin__art { display: none; }
+}
+
+@media (max-width: 600px) {
+  .signin__main { padding-block: var(--space-xl) var(--space-2xl); }
+  .auth__slot { margin-top: var(--space-lg); }
+  .auth__note { padding: var(--space-lg) var(--space-md); }
+}

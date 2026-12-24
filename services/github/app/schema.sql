@@ -96,3 +96,11 @@ CREATE TABLE IF NOT EXISTS side_effect_receipt (
 
 CREATE INDEX IF NOT EXISTS side_effect_receipt_key
     ON side_effect_receipt(idempotency_key, seq DESC);
+
+CREATE TABLE IF NOT EXISTS user_repo_connections (
+    clerk_user_id TEXT PRIMARY KEY,
+    installation_id INTEGER NOT NULL,
+    repo_id INTEGER NOT NULL,
+    repo_full_name TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
