@@ -4,9 +4,9 @@
 // - Clerk didn't load: the same honest fallback as the sign-in pages.
 // - not signed in: back to sign-in, with a way back here.
 // - signed in: the UserButton (how people sign out) and the next step.
-//   If GitHub sent `installation_id` and `code`, finish connecting that repo once,
-//   with both parameters stripped from the address bar first. Otherwise show the
-//   current connection, or a button to connect a repo.
+//   If GitHub sent `code` (with or without `installation_id`), finish connecting
+//   that repo once, with both parameters stripped from the address bar first.
+//   Otherwise show the current connection, or ways to connect or install octo.
 import { loadClerk, ROUTES, type Clerk } from './clerk';
 
 const view = document.getElementById('connect-view');
@@ -42,6 +42,7 @@ function signIn(clerk: Clerk): void {
 const BACKEND_HEALTH_URL = '/backend/healthz';
 const CONNECTIONS_URL = '/backend/v1/connections';
 const CONNECTIONS_ME_URL = '/backend/v1/connections/me';
+const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize?client_id=Iv23lizz95FzK8OFy4kG';
 const GITHUB_INSTALL_URL = 'https://github.com/apps/octo-agent-team/installations/new';
 
 async function checkBackend(line: HTMLElement): Promise<void> {
@@ -77,18 +78,46 @@ function setStatus(root: HTMLElement, message: string): void {
   if (status) status.textContent = message;
 }
 
-function setAction(root: HTMLElement, action: { kind: 'link' | 'button'; label: string } | null): void {
+type ConnectAction = {
+  kind: 'link' | 'button';
+  label: string;
+  href: string;
+  assignOnClick?: boolean;
+};
+
+const CONNECT_REPO_ACTION: ConnectAction = {
+  kind: 'button',
+  label: 'Connect a repo',
+  href: GITHUB_AUTHORIZE_URL,
+  assignOnClick: true,
+};
+const INSTALL_OCTO_ACTION: ConnectAction = {
+  kind: 'link',
+  label: 'Install octo on a new repo',
+  href: GITHUB_INSTALL_URL,
+};
+
+function setActions(root: HTMLElement, actions: ConnectAction[]): void {
   const slot = root.querySelector<HTMLElement>('#connect-action');
   if (!slot) return;
-  if (!action) {
+  if (!actions.length) {
     slot.replaceChildren();
     return;
   }
-  const link = document.createElement('a');
-  link.href = GITHUB_INSTALL_URL;
-  link.textContent = action.label;
-  link.className = action.kind === 'button' ? 'btn btn--primary' : 'connect__link';
-  slot.replaceChildren(link);
+  const nodes = actions.map((action) => {
+    const link = document.createElement('a');
+    link.href = action.href;
+    link.textContent = action.label;
+    link.className = action.kind === 'button' ? 'btn btn--primary' : 'connect__link';
+    if (action.assignOnClick) {
+      link.addEventListener('click', (event) => {
+        event.preventDefault();
+        window.location.assign(action.href);
+      });
+    }
+    return link;
+  });
+  slot.replaceChildren(...nodes);
 }
 
 function markStepDone(root: HTMLElement): void {
@@ -103,33 +132,45 @@ function markStepDone(root: HTMLElement): void {
 
 function showConnected(root: HTMLElement, repoName: string): void {
   setStatus(root, `Connected to ${repoName}.`);
-  setAction(root, { kind: 'link', label: 'Connect a different repo' });
+  setActions(root, [{ kind: 'link', label: 'Connect a different repo', href: GITHUB_INSTALL_URL }]);
   markStepDone(root);
 }
 
 function showConnectable(root: HTMLElement): void {
   setStatus(root, 'You haven’t connected a repo yet.');
-  setAction(root, { kind: 'button', label: 'Connect a repo' });
+  setActions(root, [CONNECT_REPO_ACTION, INSTALL_OCTO_ACTION]);
 }
 
-function connectErrorMessage(status: number, body: unknown): string {
+type ConnectError = {
+  message: string;
+  actions?: ConnectAction[];
+};
+
+function connectError(status: number, body: unknown): ConnectError {
   switch (status) {
     case 401:
-      return 'Your sign-in has a problem. Sign in again, then try connecting.';
+      return { message: 'Your sign-in has a problem. Sign in again, then try connecting.' };
     case 403:
-      return 'We could not confirm that install. Try connecting again.';
+      return { message: 'We could not confirm that install. Try connecting again.' };
     case 409:
-      return 'Choose exactly one repository on GitHub, then try again.';
+      return { message: 'Choose exactly one repository for octo, then try again.' };
     case 422: {
       const detail =
         typeof body === 'object' && body !== null ? (body as { detail?: unknown }).detail : undefined;
-      if (typeof detail === 'string' && detail.trim()) return detail.trim();
-      return 'We could not connect that repo. Check the details and try again.';
+      const trimmed = typeof detail === 'string' ? detail.trim() : '';
+      if (trimmed.toLowerCase() === 'install octo on one repository') {
+        return {
+          message: 'Install octo on one repository first.',
+          actions: [{ ...INSTALL_OCTO_ACTION, kind: 'button' }],
+        };
+      }
+      if (trimmed) return { message: trimmed };
+      return { message: 'We could not connect that repo. Check the details and try again.' };
     }
     case 503:
-      return 'Connecting a repo isn’t available right now. Try again in a minute.';
+      return { message: 'Connecting a repo isn’t available right now. Try again in a minute.' };
     default:
-      return 'We could not connect that repo. Try connecting again.';
+      return { message: 'We could not connect that repo. Try connecting again.' };
   }
 }
 
@@ -143,12 +184,19 @@ async function tokenFor(clerk: Clerk): Promise<string | null> {
 }
 
 // POST the one-time GitHub code. Never log the code or the Clerk token.
-async function connectRepo(root: HTMLElement, clerk: Clerk, installationId: string, code: string): Promise<void> {
+async function connectRepo(
+  root: HTMLElement,
+  clerk: Clerk,
+  code: string,
+  installationId: string | null,
+): Promise<void> {
   const token = await tokenFor(clerk);
   if (!token) {
     signIn(clerk);
     return;
   }
+  const payload: { code: string; installation_id?: number } = { code };
+  if (installationId !== null) payload.installation_id = Number(installationId);
   let res: Response;
   try {
     res = await fetch(CONNECTIONS_URL, {
@@ -157,7 +205,7 @@ async function connectRepo(root: HTMLElement, clerk: Clerk, installationId: stri
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ installation_id: Number(installationId), code }),
+      body: JSON.stringify(payload),
       cache: 'no-store',
     });
   } catch {
@@ -171,7 +219,9 @@ async function connectRepo(root: HTMLElement, clerk: Clerk, installationId: stri
     else setStatus(root, 'We could not connect that repo. Try connecting again.');
     return;
   }
-  setStatus(root, connectErrorMessage(res.status, body));
+  const error = connectError(res.status, body);
+  setStatus(root, error.message);
+  setActions(root, error.actions ?? []);
 }
 
 async function checkConnection(root: HTMLElement, clerk: Clerk): Promise<void> {
@@ -216,9 +266,9 @@ function showSignedIn(clerk: Clerk): void {
   if (!root) return;
 
   const params = new URLSearchParams(window.location.search);
-  if (params.has('installation_id') && params.has('code')) {
-    const installationId = params.get('installation_id') ?? '';
+  if (params.has('code')) {
     const code = params.get('code') ?? '';
+    const installationId = params.get('installation_id')?.trim() || null;
     // Strip the one-time code before anything else can reuse it on refresh.
     params.delete('installation_id');
     params.delete('code');
@@ -226,7 +276,7 @@ function showSignedIn(clerk: Clerk): void {
     const next = `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`;
     window.history.replaceState(window.history.state, '', next);
     setStatus(root, 'Connecting your repo…');
-    void connectRepo(root, clerk, installationId, code);
+    void connectRepo(root, clerk, code, installationId);
   } else {
     void checkConnection(root, clerk);
   }
