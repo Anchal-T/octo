@@ -43,6 +43,12 @@ class VerifiedRepoInstallation:
     account_login: str
 
 
+@dataclass(frozen=True)
+class VerifiedInstallationRepositories:
+    installation: VerifiedInstallation
+    repositories: list[dict]
+
+
 def _validate_credentials(client_id: str, client_secret: str) -> None:
     if not client_id.strip():
         raise SettingsError("GITHUB_APP_CLIENT_ID must be set")
@@ -205,14 +211,12 @@ async def verify_installation(
     return await _verify_installation_with_token(http, user_token, installation_id)
 
 
-async def verify_repo_for_installation(
+async def verify_installation_and_list_repositories(
     http: httpx.AsyncClient,
     settings: GithubSettings,
     code: str,
     installation_id: int,
-    repo_id: int,
-    repo_full_name: str,
-) -> VerifiedRepoInstallation:
+) -> VerifiedInstallationRepositories:
     _validate_credentials(settings.app_client_id, settings.app_client_secret)
     user_token = await exchange_code(
         http,
@@ -226,7 +230,24 @@ async def verify_repo_for_installation(
     repositories = await list_installation_repositories(
         http, user_token, installation_id
     )
-    for item in repositories:
+    return VerifiedInstallationRepositories(
+        installation=installation,
+        repositories=repositories,
+    )
+
+
+async def verify_repo_for_installation(
+    http: httpx.AsyncClient,
+    settings: GithubSettings,
+    code: str,
+    installation_id: int,
+    repo_id: int,
+    repo_full_name: str,
+) -> VerifiedRepoInstallation:
+    verified = await verify_installation_and_list_repositories(
+        http, settings, code, installation_id
+    )
+    for item in verified.repositories:
         if item.get("id") != repo_id:
             continue
         full_name = item.get("full_name")
@@ -235,10 +256,10 @@ async def verify_repo_for_installation(
             and full_name.casefold() == repo_full_name.casefold()
         ):
             return VerifiedRepoInstallation(
-                installation_id=installation_id,
-                app_id=OCTO_APP_ID,
+                installation_id=verified.installation.installation_id,
+                app_id=verified.installation.app_id,
                 repo_id=repo_id,
                 repo_full_name=full_name,
-                account_login=installation.account_login,
+                account_login=verified.installation.account_login,
             )
     raise InstallVerificationError("repository not visible to this installation")
