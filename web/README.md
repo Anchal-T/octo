@@ -2,6 +2,8 @@
 
 The public site for **octo**, in the `web/` folder of the octo repo, autonomous maintenance for apps people built themselves: octo uses your app like a real person, catches what breaks, fixes it and asks you to approve. Built by Anchal Tandekar (IIIT Sri City).
 
+Auto-deploy check: this line was added on 2026-12-24 to confirm that a merged change to `web/` deploys the site without a manual step.
+
 The design lives in Figma: [octo landing, full page and hero animation storyboard](https://www.figma.com/design/2y6FqovMEHjkB2r2etnFih/octo?node-id=13-2).
 
 ## Pages
