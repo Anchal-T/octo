@@ -127,11 +127,21 @@
   text-wrap: pretty;
 }
 
+/* The repo connection state and its action, inside step 02. */
+.connect__step-detail {
+  grid-column: 2 / -1;
+  margin-top: var(--space-xs);
+  display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-sm);
+}
+.connect__step-detail .connect__step-note { margin-top: 0; }
+.connect__step-detail > :empty { display: none; }
+
 .connect__actions {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
   gap: var(--space-sm) var(--space-lg);
   margin-top: var(--space-xl);
 }
+.connect__step-action { margin-top: 0; }
 .connect__link { font-size: var(--text-md); font-weight: 500; color: var(--accent); border-radius: 2px; }
 .connect__link:hover { color: var(--accent-hover); }
 .connect__link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
