@@ -66,6 +66,8 @@ class GithubSettings:
     max_starts_per_day: int = 10
     body_max_chars: int = 8000
     process_own_issues: bool = False
+    clerk_jwks_url: str = ""
+    clerk_issuer: str = ""
 
     @property
     def auth_mode(self) -> Literal["app", "pat", "none"]:
@@ -181,6 +183,8 @@ class GithubSettings:
             max_starts_per_day=max_starts_per_day,
             body_max_chars=body_max_chars,
             process_own_issues=process_own_issues,
+            clerk_jwks_url=source.get("CLERK_JWKS_URL", "").strip(),
+            clerk_issuer=source.get("CLERK_ISSUER", "").strip(),
         )
 
     def validate_for_start(self) -> None:

@@ -14,10 +14,20 @@ from agentteam_contracts import (
     OpenPrRequest,
     RepoHeadResponse,
 )
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
+from pydantic import BaseModel
 
 from .auth import GithubAppTokenSource, StaticTokenSource, TokenSource
+from .clerk_auth import ClerkAuthError, ClerkJwtVerifier, ClerkVerifier
 from .client import GithubClient, GithubFailure
+from .connections import (
+    RepoConnection,
+    RepoConnectionError,
+    connect_repo,
+    disconnect_repo,
+    get_connection,
+)
+from .install_verify import InstallVerificationError, verify_repo_for_installation
 from .memory_client import MemoryClient
 from .poller import Poller
 from .pr_service import (
@@ -34,6 +44,16 @@ from .workflow_client import WorkflowClient
 
 def utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+class ConnectRepoRequest(BaseModel):
+    installation_id: int
+    code: str
+    repo_id: int
+    repo_full_name: str
+
+
+CONNECTIONS_NOT_CONFIGURED = "connections are not configured"
 
 
 @dataclass
@@ -108,7 +128,11 @@ def build_runtime(
     )
 
 
-def create_app(runtime: Runtime | None = None) -> FastAPI:
+def create_app(
+    runtime: Runtime | None = None,
+    *,
+    clerk_verifier: ClerkVerifier | None = None,
+) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if runtime is not None:
@@ -144,6 +168,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
 
     app = FastAPI(title="Agent Team GitHub", lifespan=lifespan)
     app.state.runtime = runtime
+    app.state.clerk_verifier = clerk_verifier
 
     @app.get("/healthz")
     def health() -> dict[str, str]:
@@ -265,7 +290,80 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
         except WriteConflictError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
 
+    @app.post("/v1/connections")
+    async def connect(request: Request, body: ConnectRepoRequest) -> dict[str, object]:
+        active = _runtime(request)
+        clerk_user_id = await _clerk_user_id(request, active)
+        try:
+            verified = await verify_repo_for_installation(
+                active.github_http,
+                active.settings,
+                body.code,
+                body.installation_id,
+                body.repo_id,
+                body.repo_full_name,
+            )
+            record = connect_repo(
+                active.store,
+                clerk_user_id,
+                verified.installation_id,
+                verified.repo_id,
+                verified.repo_full_name,
+                active.poller.clock(),
+            )
+        except InstallVerificationError as error:
+            raise HTTPException(status_code=403, detail=str(error)) from error
+        except RepoConnectionError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        except SettingsError as error:
+            raise HTTPException(
+                status_code=503, detail=CONNECTIONS_NOT_CONFIGURED
+            ) from error
+        return _connection_payload(record)
+
+    @app.get("/v1/connections/me")
+    async def read_connection(request: Request) -> dict[str, object]:
+        active = _runtime(request)
+        clerk_user_id = await _clerk_user_id(request, active)
+        record = get_connection(active.store, clerk_user_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="connection not found")
+        return _connection_payload(record)
+
+    @app.delete("/v1/connections/me", status_code=204)
+    async def delete_connection(request: Request) -> Response:
+        active = _runtime(request)
+        clerk_user_id = await _clerk_user_id(request, active)
+        if not disconnect_repo(active.store, clerk_user_id):
+            raise HTTPException(status_code=404, detail="connection not found")
+        return Response(status_code=204)
+
     return app
+
+
+async def _clerk_user_id(request: Request, active: Runtime) -> str:
+    verifier = getattr(request.app.state, "clerk_verifier", None)
+    if verifier is None:
+        verifier = ClerkJwtVerifier(active.settings, active.github_http)
+        request.app.state.clerk_verifier = verifier
+    try:
+        return await verifier(request.headers.get("authorization"))
+    except ClerkAuthError as error:
+        raise HTTPException(status_code=401, detail=str(error)) from error
+    except SettingsError as error:
+        raise HTTPException(
+            status_code=503, detail=CONNECTIONS_NOT_CONFIGURED
+        ) from error
+
+
+def _connection_payload(record: RepoConnection) -> dict[str, object]:
+    return {
+        "clerk_user_id": record.clerk_user_id,
+        "installation_id": record.installation_id,
+        "repo_id": record.repo_id,
+        "repo_full_name": record.repo_full_name,
+        "created_at": record.created_at,
+    }
 
 
 def _runtime(request: Request) -> Runtime:
