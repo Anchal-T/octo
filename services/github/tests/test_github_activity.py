@@ -326,6 +326,28 @@ async def test_activity_returns_store_fields_with_null_details_when_github_fails
 
 
 @pytest.mark.anyio
+async def test_activity_keeps_refreshing_after_a_pull_request_is_gone(tmp_path):
+    runtime, github = _make(tmp_path)
+    try:
+        await runtime.poller.prepare()
+        _seed(runtime, github)
+        github.fail_path_next("/repos/agent-bot/fork/pulls/20", 404)
+        response = await _get(runtime, "/v1/activity")
+    finally:
+        await runtime.github_http.aclose()
+        await runtime.workflow_http.aclose()
+
+    assert response.status_code == 200, response.text
+    items = response.json()["items"]
+    assert [item["number"] for item in items] == [8, 7, 5]
+    assert items[0]["pull_request"]["title"] is None
+    assert [item["title"] for item in items[1:]] == [
+        "Example issue seven",
+        "Example issue five",
+    ]
+
+
+@pytest.mark.anyio
 async def test_activity_skips_a_deleted_issue_and_keeps_reading_the_rest(tmp_path):
     runtime, github = _make(tmp_path)
     try:

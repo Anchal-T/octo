@@ -178,13 +178,35 @@ class ActivityReader:
             None if title is None else title[:_TITLE_MAX_CHARS],
         )
 
+    async def _pull_request_stats_or_none(self, pr_number: int):
+        try:
+            return await self.github.get_pull_request_stats(pr_number)
+        except GithubFailure as error:
+            if error.outcome.outcome != "not_found":
+                raise
+            return None
+
     async def _refresh_pr(self, pr: PullRequestRow, self_login: str | None) -> None:
         cached = self._prs.get(pr.pr_number)
         if cached is not None and cached[1].key == self._pr_key(pr):
             ttl = self.cache_s if cached[1].evidence else self.miss_cache_s
             if self._fresh(cached[0], ttl):
                 return
-        stats = await self.github.get_pull_request_stats(pr.pr_number)
+        stats = await self._pull_request_stats_or_none(pr.pr_number)
+        if stats is None:
+            # GitHub no longer has this PR. Cache that miss, so the rest of the
+            # refresh continues and the PR is not re-read on every request.
+            self._prs[pr.pr_number] = (
+                self.monotonic(),
+                _PrDetail(
+                    key=self._pr_key(pr),
+                    title=None,
+                    additions=None,
+                    deletions=None,
+                    evidence=None,
+                ),
+            )
+            return
         evidence = None
         if self_login:
             run_key = workflow_key(pr.issue_key, pr.attempt)
