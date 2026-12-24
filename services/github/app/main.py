@@ -29,7 +29,12 @@ from .connections import (
     disconnect_repo,
     get_connection,
 )
-from .install_verify import InstallVerificationError, verify_repo_for_installation
+from .install_verify import (
+    InstallVerificationError,
+    VerifiedRepoInstallation,
+    verify_installation_and_list_repositories,
+    verify_repo_for_installation,
+)
 from .memory_client import MemoryClient
 from .poller import Poller
 from .pr_service import (
@@ -51,8 +56,8 @@ def utc_now() -> datetime:
 class ConnectRepoRequest(BaseModel):
     installation_id: int
     code: str
-    repo_id: int
-    repo_full_name: str
+    repo_id: int | None = None
+    repo_full_name: str | None = None
 
 
 CONNECTIONS_NOT_CONFIGURED = "connections are not configured"
@@ -306,15 +311,56 @@ def create_app(
     async def connect(request: Request, body: ConnectRepoRequest) -> dict[str, object]:
         active = _runtime(request)
         clerk_user_id = await _clerk_user_id(request, active)
-        try:
-            verified = await verify_repo_for_installation(
-                active.github_http,
-                active.settings,
-                body.code,
-                body.installation_id,
-                body.repo_id,
-                body.repo_full_name,
+        if (body.repo_id is None) != (body.repo_full_name is None):
+            raise HTTPException(
+                status_code=422,
+                detail="send both repo_id and repo_full_name, or neither",
             )
+        try:
+            if body.repo_id is not None and body.repo_full_name is not None:
+                verified = await verify_repo_for_installation(
+                    active.github_http,
+                    active.settings,
+                    body.code,
+                    body.installation_id,
+                    body.repo_id,
+                    body.repo_full_name,
+                )
+            else:
+                listed = await verify_installation_and_list_repositories(
+                    active.github_http,
+                    active.settings,
+                    body.code,
+                    body.installation_id,
+                )
+                if not listed.repositories:
+                    raise HTTPException(
+                        status_code=422,
+                        detail="install octo on one repository",
+                    )
+                if len(listed.repositories) > 1:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="choose exactly one repository on GitHub's install page",
+                    )
+                item = listed.repositories[0]
+                item_repo_id = item.get("id")
+                item_full_name = item.get("full_name")
+                if (
+                    isinstance(item_repo_id, bool)
+                    or not isinstance(item_repo_id, int)
+                    or not isinstance(item_full_name, str)
+                ):
+                    raise InstallVerificationError(
+                        "installation repository response was malformed"
+                    )
+                verified = VerifiedRepoInstallation(
+                    installation_id=listed.installation.installation_id,
+                    app_id=listed.installation.app_id,
+                    repo_id=item_repo_id,
+                    repo_full_name=item_full_name,
+                    account_login=listed.installation.account_login,
+                )
             record = connect_repo(
                 active.store,
                 clerk_user_id,
