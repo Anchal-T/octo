@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from typing import Any, Literal
@@ -25,6 +25,7 @@ from .schemas import (
 )
 from .settings import (
     GITHUB_API_BASE_URL,
+    GITHUB_ARCHIVE_MAX_BYTES,
     GITHUB_CONNECT_TIMEOUT_S,
     GITHUB_LABEL,
     GITHUB_MAX_PAGES,
@@ -93,6 +94,7 @@ class GithubClient:
             full_name=item["full_name"],
             fork=item["fork"],
             owner_login=owner.get("login", ""),
+            owner_is_user=owner.get("type", "User") == "User",
             has_issues=item["has_issues"],
             default_branch=item.get("default_branch") or "main",
         )
@@ -263,6 +265,47 @@ class GithubClient:
             )
         return sha
 
+    async def download_archive(self, sha: str) -> AsyncIterator[bytes]:
+        """The files of one commit as a .tar.gz, without its history."""
+        response = await self._request(
+            "GET", f"/repos/{self.repo}/tarball/{sha}", missing="issue"
+        )
+        location = response.headers.get("location", "")
+        if response.status_code != 302 or not location.startswith(
+            "https://codeload.github.com/"
+        ):
+            raise GithubFailure(
+                self._error_outcome(
+                    "unavailable",
+                    "invalid_github_response",
+                    "GitHub did not offer an archive",
+                    http_status=response.status_code,
+                )
+            )
+        size = 0
+        # The link carries its own short-lived token, so ours is not sent.
+        async with self.http.stream(
+            "GET", location, follow_redirects=False, timeout=60
+        ) as archive:
+            if archive.status_code != 200:
+                raise GithubFailure(
+                    self._error_outcome(
+                        "unavailable",
+                        "github_unavailable",
+                        "GitHub archive download failed",
+                        http_status=archive.status_code,
+                    )
+                )
+            async for chunk in archive.aiter_bytes():
+                size += len(chunk)
+                if size > GITHUB_ARCHIVE_MAX_BYTES:
+                    raise GithubFailure(
+                        self._error_outcome(
+                            "invalid", "repo_too_large", "The repository is too large"
+                        )
+                    )
+                yield chunk
+
     async def create_tree(
         self, *, base_tree: str, files: Sequence[PrFileChange]
     ) -> str:
@@ -426,6 +469,21 @@ class GithubClient:
         )
         items = self._json_list(response)
         return GithubPullRequest.from_api(items[0]) if items else None
+
+    async def find_offer(self, *, head_branch: str) -> GithubPullRequest | None:
+        """The PR already opened from this branch, unless it was merged."""
+        owner = self.repo.split("/", 1)[0]
+        response = await self._request(
+            "GET",
+            f"/repos/{self.repo}/pulls",
+            params={"state": "all", "head": f"{owner}:{head_branch}", "per_page": 10},
+        )
+        newest = max(
+            self._json_list(response), key=lambda item: item["number"], default=None
+        )
+        if newest is None or newest.get("merged_at"):
+            return None
+        return GithubPullRequest.from_api(newest)
 
     async def ensure_draft_pr(
         self, *, title: str, body: str, head_branch: str, base_branch: str

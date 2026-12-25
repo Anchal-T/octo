@@ -4,7 +4,7 @@ import json
 import logging
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -378,11 +378,13 @@ async def _durable_github_write(
     method: str,
     path: str,
     payload: dict[str, Any],
+    *,
+    call: Callable[..., Awaitable[dict[str, Any]]] | None = None,
 ) -> GithubWriteOutcome:
     for call_num in (1, 2):
         raw = await ctx.run_typed(
             f"{step_name}:{call_num}",
-            call_github_api,
+            call or call_github_api,
             restate.RunOptions(max_attempts=2),
             method=method,
             path=path,

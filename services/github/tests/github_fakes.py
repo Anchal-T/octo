@@ -25,7 +25,11 @@ class FakeGithub:
         clock=None,
         default_branch="main",
         default_head_sha="0000000000000000000000000000000000000001",
+        fork=False,
+        owner_type="User",
     ):
+        self.fork = fork
+        self.owner_type = owner_type
         self.repo = repo
         self.self_login = self_login
         self.repo_id = repo_id
@@ -203,8 +207,8 @@ class FakeGithub:
                 json={
                     "id": self.repo_id,
                     "full_name": self.repo,
-                    "fork": True,
-                    "owner": {"login": owner},
+                    "fork": self.fork,
+                    "owner": {"login": owner, "type": self.owner_type},
                     "has_issues": True,
                     "default_branch": self.default_branch,
                 },

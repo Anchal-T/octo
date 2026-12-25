@@ -110,12 +110,12 @@ async def open_draft_pull_request(
                 outcome="failed",
                 decided_at=now,
                 error_code="self_author_forbidden",
-                reason="PR author must be the GitHub App bot, not the fork owner",
+                reason="PR author must be the GitHub App bot, not the repository owner",
             )
         base_branch = request.base_branch or repo.default_branch
         approvers = [
             login
-            for login in (settings.approvers or (repo.owner_login,))
+            for login in (settings.approvers or ((repo.owner_login,) if repo.owner_is_user else ()))
             if login.casefold() != self_login.casefold()
         ]
         run_key = workflow_key(request.issue_id, request.attempt)

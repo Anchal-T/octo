@@ -434,8 +434,14 @@ def fit_messages_to_cap(
         candidate = list(base)
         if older:
             summary_lines = []
-            for idx, (_, result) in enumerate(older):
-                observation = result.get("content")
+            for idx, (action, result) in enumerate(older):
+                observation = result.get("content") or ""
+                if observation.startswith("Observation:\n"):
+                    # Raw actions: say what was run, since the reply holds no call.
+                    did = " ".join((action.get("content") or "").split())
+                    outcome = observation.removeprefix("Observation:\n").partition("\n")[0]
+                    summary_lines.append(f"- Turn {idx}: {did[:160]} -> {outcome[:100]}")
+                    continue
                 first_line = observation.splitlines()[0] if observation else "done"
                 summary_lines.append(f"- Turn {idx}: {trim_output(first_line, 100)}")
             candidate.append(
@@ -1888,8 +1894,17 @@ async def run_fixer_step(
     fact_block: str = "",
     raw_actions: bool = True,
     strict_budget: bool = False,
+    base_messages: list[dict[str, str]] | None = None,
+    verify: Callable[..., dict[str, Any]] | None = None,
+    source: Literal["github_issue", "app_check"] = "github_issue",
 ) -> FixStepResult:
-    base_msgs = fixer_base_messages(
+    """Edit source until the failure is gone.
+
+    By default the proof is the reproduction pytest node. `verify(last_diff=...)`
+    replaces it for failures that no pytest node describes, and `base_messages`
+    replaces the opening prompt to match.
+    """
+    base_msgs = base_messages or fixer_base_messages(
         repo,
         title,
         body,
@@ -1942,7 +1957,7 @@ async def run_fixer_step(
                     messages=messages,
                     sampling=Sampling(),
                     taint=2,
-                    source="github_issue",
+                    source=source,
                 ),
                 key_prefix=key_prefix,
                 event_ids=event_ids,
@@ -2055,18 +2070,23 @@ async def run_fixer_step(
                 )
                 continue
 
-            raw_verify = await journal.run_step(
-                f"{step_tag}:verify:{turn}",
-                _verify_fix_submission,
-                sessions,
-                session_key=session_key,
-                base_commit=base_commit,
-                repro_diff=repro_diff,
-                last_diff=last_diff,
-                test_node_id=test_node_id,
-                timeout_s=cmd_timeout_s,
-                checkpoint=checkpoint,
-            )
+            if verify is not None:
+                raw_verify = await journal.run_step(
+                    f"{step_tag}:verify:{turn}", verify, last_diff=last_diff
+                )
+            else:
+                raw_verify = await journal.run_step(
+                    f"{step_tag}:verify:{turn}",
+                    _verify_fix_submission,
+                    sessions,
+                    session_key=session_key,
+                    base_commit=base_commit,
+                    repro_diff=repro_diff,
+                    last_diff=last_diff,
+                    test_node_id=test_node_id,
+                    timeout_s=cmd_timeout_s,
+                    checkpoint=checkpoint,
+                )
             verify_res = ToolStepResult.model_validate(raw_verify)
             last_diff = verify_res.git_diff
             verify_ev_id = await journal.record_event(
@@ -2077,7 +2097,7 @@ async def run_fixer_step(
                     kind="observation",
                     taint=0,
                     payload={
-                        "tool": "pytest",
+                        "tool": "pytest" if verify is None else "app_replay",
                         "fix_attempt": fix_attempt,
                         "turn": turn,
                         "test_node_id": test_node_id,

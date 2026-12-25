@@ -154,7 +154,7 @@
   font: 600 calc(var(--u) * 13)/1 var(--font-sans);
 }
 
-/* 03: octo gets to know it */
+/* 03: octo tries it */
 .start__screen--checks { padding-top: calc(var(--u) * 18); }
 .start__checks {
   display: flex;

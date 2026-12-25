@@ -1,3 +1,9 @@
+from .app_check import (
+    AppCheckRequest,
+    AppCheckResult,
+    AppCheckState,
+    AppFinding,
+)
 from .feed import (
     FeedEvidence,
     FeedPullRequest,
@@ -108,6 +114,10 @@ from .tasks import (
 )
 
 __all__ = [
+    "AppCheckRequest",
+    "AppCheckResult",
+    "AppCheckState",
+    "AppFinding",
     "AdmissionRequest",
     "AppScope",
     "ApprovalDecision",

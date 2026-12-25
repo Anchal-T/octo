@@ -132,6 +132,8 @@ class RepoInfo(Contract):
     full_name: str
     fork: bool
     owner_login: str
+    # An organization can't be asked for a review, only the people in it.
+    owner_is_user: bool = True
     has_issues: bool
     default_branch: str = "main"
 

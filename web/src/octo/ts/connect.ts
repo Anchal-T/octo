@@ -7,6 +7,8 @@
 //   If GitHub sent `code` (with or without `installation_id`), finish connecting
 //   that repo once, with both parameters stripped from the address bar first.
 //   Otherwise show the current connection, or ways to connect or install octo.
+//   Once a repo is connected, step 3 (check.ts) lets octo try the app.
+import { showCheck } from './check';
 import { loadClerk, ROUTES, type Clerk } from './clerk';
 
 const view = document.getElementById('connect-view');
@@ -37,8 +39,7 @@ function signIn(clerk: Clerk): void {
 }
 
 // The backend's public health route, served through Vercel (see vercel.json and
-// the project rewrite). It is the only backend path the site uses: it returns
-// `{"status":"ok"}` and nothing else. Anything other than that is "offline".
+// the project rewrite). It returns `{"status":"ok"}` and nothing else. Anything other than that is "offline".
 const BACKEND_HEALTH_URL = '/backend/healthz';
 const CONNECTIONS_URL = '/backend/v1/connections';
 const CONNECTIONS_ME_URL = '/backend/v1/connections/me';
@@ -130,10 +131,13 @@ function markStepDone(root: HTMLElement): void {
   if (state) state.textContent = 'done';
 }
 
-function showConnected(root: HTMLElement, repoName: string): void {
+function showConnected(root: HTMLElement, clerk: Clerk, repoName: string): void {
   setStatus(root, `Connected to ${repoName}.`);
   setActions(root, [{ kind: 'link', label: 'Connect a different repo', href: GITHUB_INSTALL_URL }]);
   markStepDone(root);
+  const sub = root.querySelector<HTMLElement>('#connect-sub');
+  if (sub) sub.textContent = 'Your app is connected. Now let octo try it.';
+  showCheck(root, () => tokenFor(clerk));
 }
 
 function showConnectable(root: HTMLElement): void {
@@ -215,7 +219,7 @@ async function connectRepo(
   const body = await readJson(res);
   if (res.ok) {
     const repoName = repoNameOf(body);
-    if (repoName) showConnected(root, repoName);
+    if (repoName) showConnected(root, clerk, repoName);
     else setStatus(root, 'We could not connect that repo. Try connecting again.');
     return;
   }
@@ -243,7 +247,7 @@ async function checkConnection(root: HTMLElement, clerk: Clerk): Promise<void> {
   const body = await readJson(res);
   if (res.ok) {
     const repoName = repoNameOf(body);
-    if (repoName) showConnected(root, repoName);
+    if (repoName) showConnected(root, clerk, repoName);
     else setStatus(root, 'We could not check your connection right now.');
     return;
   }

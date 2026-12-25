@@ -1,0 +1,6 @@
+<!doctype html>
+<title>{{ recipe.title }}</title>
+<h1>{{ recipe.title }}</h1>
+<p>{{ recipe.steps }}</p>
+{% if recipe.photo %}<p>photo: {{ recipe.photo }}</p>{% else %}<p>no photo</p>{% endif %}
+<a href="/">all recipes</a>

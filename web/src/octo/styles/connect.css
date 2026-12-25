@@ -1,8 +1,8 @@
 @import url("./main.css");
 /* connect page styles. Linked from connect/index.html only, after main.css.
    /connect/ is where people land after signing in or up: a greeting, the three
-   steps from the landing page as a short vertical list with step 02 current, and
-   a plain note that connecting a repo isn't open yet. */
+   steps from the landing page as a short vertical list with the current step
+   marked, and what octo found in the app once it has tried it. */
 .connect {
   --connect-bar: 71px;
   --connect-w: 520px;
@@ -134,7 +134,30 @@
   display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-sm);
 }
 .connect__step-detail .connect__step-note { margin-top: 0; }
-.connect__step-detail > :empty { display: none; }
+.connect__step-detail > :empty,
+.connect__step-detail[hidden],
+.connect__step-detail > [hidden] { display: none; }
+
+/* What octo found, inside step 03. */
+#check-results { width: 100%; }
+.connect__findings { display: grid; gap: var(--space-md); list-style: none; }
+.connect__finding {
+  display: grid; gap: var(--space-2xs, 4px); justify-items: start;
+  padding-top: var(--space-md); border-top: 1px solid var(--rule);
+  font-size: var(--text-sm); line-height: 1.55; overflow-wrap: anywhere;
+}
+.connect__finding-title { font-size: var(--text-md); font-weight: 500; }
+.connect__finding-note,
+.connect__finding details { color: var(--muted); }
+.connect__finding summary { cursor: pointer; border-radius: 2px; }
+.connect__finding summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.connect__finding-steps { margin-block: var(--space-xs); padding-left: 1.4em; list-style: decimal; }
+.connect__log {
+  max-height: 180px; overflow: auto; padding: var(--space-sm);
+  border-radius: var(--radius-sm); background: var(--tint-soft);
+  font: 400 var(--text-label)/1.5 var(--font-mono); color: var(--muted);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
 
 .connect__actions {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: center;

@@ -1,0 +1,1 @@
+CREATE TABLE notes (id SERIAL PRIMARY KEY, author TEXT NOT NULL, message TEXT NOT NULL);

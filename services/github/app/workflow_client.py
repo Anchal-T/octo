@@ -3,6 +3,8 @@ from urllib.parse import quote
 
 import httpx
 from agentteam_contracts import (
+    AppCheckRequest,
+    AppCheckState,
     ApprovalRequest,
     ApprovalResult,
     IssueRunRequest,
@@ -32,10 +34,12 @@ class WorkflowClient:
         base_url: str,
         http: httpx.AsyncClient,
         version: Literal["v1", "v2"] = "v1",
+        internal_token: str = "",
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.http = http
         self.version = version
+        self._internal = {"X-Octo-Internal": internal_token}
 
     async def start(self, request: IssueRunRequest) -> StartResult:
         issue_key = quote(request.issue_id, safe="")
@@ -108,3 +112,30 @@ class WorkflowClient:
                 return "unavailable"
             return parsed.status
         return "unavailable"
+
+    async def start_app_check(self, request: AppCheckRequest) -> None:
+        try:
+            response = await self.http.post(
+                f"{self.base_url}/v1/app-checks",
+                json=request.model_dump(mode="json"),
+                headers=self._internal,
+                timeout=WORKFLOW_START_TIMEOUT_S,
+            )
+        except httpx.HTTPError as error:
+            raise WorkflowUnavailable("workflow is unavailable") from error
+        if response.status_code != 202:
+            raise WorkflowUnavailable("workflow did not start the check")
+
+    async def app_check(self, run_id: str) -> AppCheckState | None:
+        try:
+            response = await self.http.get(
+                f"{self.base_url}/v1/app-checks/{run_id}",
+                headers=self._internal,
+                timeout=WORKFLOW_START_TIMEOUT_S,
+            )
+            if response.status_code == 404:
+                return None
+            response.raise_for_status()
+            return AppCheckState.model_validate(response.json())
+        except (httpx.HTTPError, ValueError) as error:
+            raise WorkflowUnavailable("workflow status is unavailable") from error

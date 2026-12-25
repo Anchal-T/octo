@@ -95,6 +95,16 @@ services:
       SANDBOX_CHECKPOINT_DIR: /var/lib/agent-team/checkpoints
       SANDBOX_NETWORK: ${SANDBOX_NETWORK:-none}
       SANDBOX_CMD_TIMEOUT_S: ${SANDBOX_CMD_TIMEOUT_S:-60}
+      # Using connected apps, finding bugs in them and fixing them. Off by default:
+      # it builds and runs other people's code on this Docker host. Build the
+      # browser image first with
+      #   docker compose -f deploy/compose.yaml --profile app-checks build octo-tools
+      APP_CHECKS_ENABLED: ${APP_CHECKS_ENABLED:-false}
+      OCTO_INTERNAL_TOKEN: ${OCTO_INTERNAL_TOKEN:-}
+      APP_CHECK_WORKDIR: /var/lib/agent-team/app-checks
+      APP_CHECK_GOALS: ${APP_CHECK_GOALS:-}
+      APP_CHECK_TURNS: ${APP_CHECK_TURNS:-}
+      APP_CHECK_FIXES: ${APP_CHECK_FIXES:-}
       GROQ_BASE_URL:
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       GROQ_RESET_TZ:
@@ -117,6 +127,7 @@ services:
     volumes:
       - models-data:/var/lib/agent-team/models
       - sandbox-checkpoints:/var/lib/agent-team/checkpoints
+      - app-checks:/var/lib/agent-team/app-checks
       - "${MODEL_POOLS_FILE:-/dev/null}:${MODEL_POOLS_FILE:-/dev/null}:ro"
       - /var/run/docker.sock:/var/run/docker.sock
       - ${SANDBOX_REPO_HOST_PATH:-../repos/sqlparse}:/repos/sandbox-repo:ro
@@ -136,6 +147,15 @@ services:
       interval: 15s
       timeout: 5s
       retries: 3
+
+  # Never runs as a service. It names the image app checks use for the browser.
+  octo-tools:
+    profiles: ["app-checks"]
+    image: octo-tools:1
+    build:
+      context: .
+      dockerfile: tools.Dockerfile
+    command: ["true"]
 
   # Registers the workflow services with Restate. The workflow service mounts
   # its handlers at /restate/v1, but Restate only calls a service that has been
@@ -174,6 +194,7 @@ services:
       GITHUB_APP_CLIENT_SECRET: ${GITHUB_APP_CLIENT_SECRET:-}
       CLERK_JWKS_URL: ${CLERK_JWKS_URL:-}
       CLERK_ISSUER: ${CLERK_ISSUER:-}
+      OCTO_INTERNAL_TOKEN: ${OCTO_INTERNAL_TOKEN:-}
       GITHUB_APPROVERS: ${GITHUB_APPROVERS:-}
       GITHUB_WORKFLOW_VERSION: ${GITHUB_WORKFLOW_VERSION:-v2}
       GITHUB_REPO: ${GITHUB_REPO:-}
@@ -219,6 +240,7 @@ volumes:
   restate-data:
   models-data:
   sandbox-checkpoints:
+  app-checks:
   github-data:
   memory-repo:
   scip-cache:

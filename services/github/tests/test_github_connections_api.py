@@ -517,7 +517,7 @@ async def test_forbidden_upstream_repo_returns_422(tmp_path, repo_full_name):
 
     assert response.status_code == 422
     assert upper_response.status_code == 422
-    assert "upstream" in response.json()["detail"]
+    assert "someone else's project" in response.json()["detail"]
     assert get_connection(runtime.store, "user_1") is None
     assert _count_connections(runtime) == 0
 

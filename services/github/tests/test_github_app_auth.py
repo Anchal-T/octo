@@ -57,7 +57,7 @@ def test_app_settings_reject_both_pat_and_app_or_upstream_repo_and_hide_key(tmp_
         app_private_key_path=str(key_file),
         repo="andialbrecht/sqlparse",
     )
-    with pytest.raises(SettingsError, match="upstream"):
+    with pytest.raises(SettingsError, match="someone else's project"):
         upstream.validate_for_start()
 
     # Invalid PEM fails cleanly without echoing secret text.

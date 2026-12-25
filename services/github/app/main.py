@@ -1,4 +1,5 @@
 import asyncio
+import hmac
 import sys
 import uuid
 from collections.abc import AsyncIterator
@@ -8,6 +9,8 @@ from datetime import UTC, datetime
 
 import httpx
 from agentteam_contracts import (
+    AppCheckRequest,
+    AppCheckState,
     CommitStatusRequest,
     EvidenceCommentRequest,
     GithubActivity,
@@ -15,7 +18,8 @@ from agentteam_contracts import (
     OpenPrRequest,
     RepoHeadResponse,
 )
-from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi import FastAPI, HTTPException, Path, Query, Request, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from .activity import ACTIVITY_MAX_ITEMS, ActivityReader
@@ -28,6 +32,9 @@ from .connections import (
     connect_repo,
     disconnect_repo,
     get_connection,
+    latest_app_check,
+    release_app_check,
+    reserve_app_check,
 )
 from .install_verify import (
     InstallVerificationError,
@@ -44,10 +51,11 @@ from .pr_service import (
     set_commit_status,
     upsert_pr_evidence_comment,
 )
+from .repo_access import ConnectedRepos, RepoAccess, RepoNotConnected
 from .schemas import Clock, CycleSummary, IssueView, Sleep
-from .settings import GithubSettings, SettingsError
+from .settings import APP_CHECKS_PER_DAY, GithubSettings, SettingsError
 from .store import IssueState, Store, WriteConflictError
-from .workflow_client import WorkflowClient
+from .workflow_client import WorkflowClient, WorkflowUnavailable
 
 
 def utc_now() -> datetime:
@@ -74,6 +82,7 @@ class Runtime:
     github_http: httpx.AsyncClient
     workflow_http: httpx.AsyncClient
     activity: ActivityReader
+    repos: ConnectedRepos
 
 
 async def close_runtime(runtime: Runtime) -> None:
@@ -115,6 +124,7 @@ def build_runtime(
         base_url=settings.workflow_url,
         http=workflow_http,
         version=settings.workflow_version,
+        internal_token=settings.internal_token,
     )
     poller = Poller(
         settings=settings,
@@ -135,6 +145,14 @@ def build_runtime(
         github_http=github_http,
         workflow_http=workflow_http,
         activity=ActivityReader(store=store, github=github, repo=settings.repo),
+        repos=ConnectedRepos(
+            settings=settings,
+            store=store,
+            main=github,
+            http=github_http,
+            clock=clock,
+            sleep=sleep,
+        ),
     )
 
 
@@ -407,7 +425,160 @@ def create_app(
             raise HTTPException(status_code=404, detail="connection not found")
         return Response(status_code=204)
 
+    # The next four serve the workflow service. They reach private source code,
+    # so they need the shared token and stay off without one.
+
+    @app.get("/v1/repos/{owner}/{name}/head", response_model=RepoHeadResponse)
+    async def connected_repo_head(
+        owner: str, name: str, request: Request
+    ) -> RepoHeadResponse:
+        access = await _repo_access(request, owner, name)
+        try:
+            return await fetch_repo_head(access.github)
+        except GithubFailure as error:
+            raise _github_error(error) from error
+
+    @app.get("/v1/repos/{owner}/{name}/archive/{sha}")
+    async def connected_repo_archive(
+        owner: str,
+        name: str,
+        request: Request,
+        sha: str = Path(pattern=r"^[0-9a-f]{40}$"),
+    ) -> StreamingResponse:
+        access = await _repo_access(request, owner, name)
+        chunks = access.github.download_archive(sha)
+        try:
+            first = await anext(chunks, b"")
+        except GithubFailure as error:
+            raise _github_error(error) from error
+
+        async def body() -> AsyncIterator[bytes]:
+            yield first
+            async for chunk in chunks:
+                yield chunk
+
+        return StreamingResponse(body(), media_type="application/gzip")
+
+    @app.post("/v1/repos/{owner}/{name}/prs", response_model=GithubWriteOutcome)
+    async def connected_repo_pr(
+        owner: str, name: str, request: Request, body: OpenPrRequest
+    ) -> GithubWriteOutcome:
+        access = await _repo_access(request, owner, name)
+        try:
+            return await open_draft_pull_request(
+                settings=access.settings,
+                github=access.github,
+                store=access.store,
+                clock=_runtime(request).poller.clock,
+                request=body,
+            )
+        except WriteConflictError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @app.get("/v1/repos/{owner}/{name}/offers/{finding_id}")
+    async def connected_repo_offer(
+        owner: str,
+        name: str,
+        request: Request,
+        finding_id: str = Path(pattern=r"^[0-9a-f]{16}$"),
+    ) -> dict[str, int | str | None]:
+        """The PR octo already opened for this finding, if its owner has not merged it."""
+        access = await _repo_access(request, owner, name)
+        try:
+            pr = await access.github.find_offer(head_branch=f"agent/octo-{finding_id}")
+        except GithubFailure as error:
+            raise _github_error(error) from error
+        return {
+            "pr_number": pr.number if pr else None,
+            "pr_url": pr.html_url if pr else None,
+        }
+
+    @app.get("/v1/connections/me/check", response_model=AppCheckState | None)
+    async def read_app_check(request: Request) -> AppCheckState | None:
+        """The latest check of the signed-in person's app, or null before the first."""
+        active = _runtime(request)
+        record = await _own_connection(request, active)
+        return await _latest_check(active, record)
+
+    @app.post(
+        "/v1/connections/me/check", status_code=202, response_model=AppCheckState
+    )
+    async def start_app_check(request: Request) -> AppCheckState:
+        """Have octo use the signed-in person's app now."""
+        active = _runtime(request)
+        record = await _own_connection(request, active)
+        latest = await _latest_check(active, record)
+        if latest is not None and latest.result is None:
+            return latest  # one at a time
+        run_id = reserve_app_check(
+            active.store,
+            record.repo_id,
+            active.poller.clock(),
+            per_day=APP_CHECKS_PER_DAY,
+        )
+        if run_id is None:
+            raise HTTPException(
+                status_code=429,
+                detail=f"octo checks an app at most {APP_CHECKS_PER_DAY} times a day",
+            )
+        check = AppCheckRequest(run_id=run_id, repo=record.repo_full_name)
+        try:
+            await active.workflow.start_app_check(check)
+        except WorkflowUnavailable as error:
+            release_app_check(active.store, run_id)
+            raise HTTPException(
+                status_code=503, detail="octo can't check apps right now"
+            ) from error
+        return AppCheckState(
+            run_id=run_id, repo=record.repo_full_name, stage="starting_app"
+        )
+
     return app
+
+
+async def _own_connection(request: Request, active: Runtime) -> RepoConnection:
+    record = get_connection(active.store, await _clerk_user_id(request, active))
+    if record is None:
+        raise HTTPException(status_code=404, detail="connection not found")
+    return record
+
+
+async def _latest_check(
+    active: Runtime, record: RepoConnection
+) -> AppCheckState | None:
+    run_id = latest_app_check(active.store, record.repo_id)
+    if run_id is None:
+        return None
+    try:
+        return await active.workflow.app_check(run_id)
+    except WorkflowUnavailable as error:
+        raise HTTPException(
+            status_code=503, detail="octo can't check apps right now"
+        ) from error
+
+
+async def _repo_access(request: Request, owner: str, name: str) -> RepoAccess:
+    active = _runtime(request)
+    expected = active.settings.internal_token
+    if not expected:
+        raise HTTPException(status_code=503, detail="OCTO_INTERNAL_TOKEN is not set")
+    given = request.headers.get("x-octo-internal", "")
+    if not hmac.compare_digest(given.encode(), expected.encode()):
+        raise HTTPException(status_code=401, detail="not allowed")
+    try:
+        return await active.repos.access(f"{owner}/{name}")
+    except RepoNotConnected as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except GithubFailure as error:
+        raise _github_error(error) from error
+
+
+def _github_error(error: GithubFailure) -> HTTPException:
+    missing = error.outcome.outcome == "not_found"
+    return HTTPException(
+        status_code=404 if missing else 502,
+        detail=error.outcome.reason or error.outcome.outcome,
+    )
 
 
 async def _clerk_user_id(request: Request, active: Runtime) -> str:

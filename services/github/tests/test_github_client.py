@@ -44,7 +44,7 @@ async def test_client_startup_and_issue_related_endpoints():
 
     assert repo.id == 100
     assert repo.full_name == "bot/fork"
-    assert repo.fork and repo.has_issues
+    assert repo.has_issues
     assert "agent-team" in fake.labels
     assert [event.label_name for event in events] == ["agent-team"]
     assert [comment.id for comment in comments] == [10]

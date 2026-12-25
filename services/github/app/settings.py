@@ -24,6 +24,10 @@ WORKFLOW_START_TIMEOUT_S = 10
 GITHUB_APP_JWT_BACKDATE_S = 60
 GITHUB_APP_JWT_TTL_S = 540
 GITHUB_APP_TOKEN_REFRESH_BUFFER_S = 300
+GITHUB_ARCHIVE_MAX_BYTES = 200 * 1024 * 1024
+APP_CHECKS_PER_DAY = 3
+# octo works on any repository its owner connects. These two are other people's
+# projects that the demo and the evaluation copy, so it must never write to them.
 FORBIDDEN_UPSTREAM_REPOS = frozenset(
     {
         "andialbrecht/sqlparse",
@@ -56,6 +60,8 @@ class GithubSettings:
     app_client_secret: str = field(default="", repr=False)
     app_installation_id: int | None = None
     approvers: tuple[str, ...] = ()
+    # Shared with the workflow service. Without it the /v1/repos routes are off.
+    internal_token: str = field(default="", repr=False)
     repo: str = ""
     memory_url: str = "http://memory:8001"
     workflow_url: str = "http://workflow:8002"
@@ -171,6 +177,7 @@ class GithubSettings:
             app_client_secret=app_client_secret,
             app_installation_id=app_installation_id,
             approvers=approvers,
+            internal_token=source.get("OCTO_INTERNAL_TOKEN", "").strip(),
             repo=source.get("GITHUB_REPO", ""),
             memory_url=source.get("MEMORY_URL", "http://memory:8001").rstrip("/"),
             workflow_url=source.get("WORKFLOW_URL", "http://workflow:8002").rstrip("/"),
@@ -224,7 +231,7 @@ class GithubSettings:
             raise SettingsError("GITHUB_REPO must be in owner/name form")
         if self.repo.strip().casefold() in FORBIDDEN_UPSTREAM_REPOS:
             raise SettingsError(
-                "GITHUB_REPO must be a fork, never an upstream repository"
+                "GITHUB_REPO is someone else's project; use your own repository or a fork of it"
             )
         if self.workflow_version not in {"v1", "v2"}:
             raise SettingsError("GITHUB_WORKFLOW_VERSION must be v1 or v2")

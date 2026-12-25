@@ -70,6 +70,22 @@ Rules:
 
 Some notes predate these. These win:
 
+- **octo uses the app and finds the bugs itself** (Anchal, 2026-12-25). This is the
+  main loop; a labelled GitHub issue is the second way in, not the only one. An app
+  check builds a private copy of the app, uses it in a browser towards a few goals,
+  replays each problem 3 times on a fresh copy, asks the tester role whether it is a
+  real bug, fixes it, replays the same steps on the changed app, and opens a draft PR.
+  Code: `services/workflow/app/appcheck/`, durable run in `app_check_run.py`. Off
+  unless `APP_CHECKS_ENABLED=true`. Try one on a local folder with
+  `python -m services.workflow.app.appcheck.local path/to/app`.
+  Running apps have no internet and no way back to the host; image builds do have
+  internet. Owners can add an `octo.yaml` (`dir`, `dockerfile`, `install`, `build`,
+  `start`, `port`, `env`, `notes`, `flows`) when octo can't tell how the app starts.
+- **Any repository works, a fork or not** (Anchal, 2026-12-25). octo never writes to
+  `andialbrecht/sqlparse` or `marshmallow-code/marshmallow` themselves, because those
+  are other people's projects. Connected repos go through `github`'s
+  `/v1/repos/{owner}/{name}/…` routes, which need `OCTO_INTERNAL_TOKEN`; each keeps
+  its PR records in its own SQLite file.
 - **No sqlglot** (decided 2026-10-25). Don't wire sqlglot in. Replacements:
   - **Live demo repo: `andialbrecht/sqlparse`** (a fork of it; BSD-3, ~4.4k
     lines of source, pytest suite ~1.4s, has merge commits). Live PRs go to the

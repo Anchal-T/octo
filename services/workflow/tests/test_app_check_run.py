@@ -1,0 +1,209 @@
+import asyncio
+import io
+import subprocess
+import tarfile
+from datetime import UTC, datetime
+from pathlib import Path
+
+import httpx
+import pytest
+
+from services.workflow.app import app_check_run
+from services.workflow.app.app_check_run import unpack
+from services.workflow.app.appcheck.bench import AppBench, git
+from services.workflow.app.appcheck.explore import Cap, fingerprint, use_messages
+from services.workflow.app.appcheck.local import LocalJournal
+from services.workflow.app.appcheck.run import Limits, run_app_check
+from services.workflow.app.main import app
+from services.workflow.app.sandbox import LocalGitSandbox
+from services.workflow.tests.app_check_fakes import Answers, FakeApp, outcome
+
+ADD_A_NOTE = {
+    "plan:0": {"goals": ["Add a note and check it stays"]},
+    "goal:0:turn:0": {"action": "fill", "ref": 1, "value": "milk"},
+    "goal:0:turn:1": {"action": "click", "ref": 2},
+    "goal:0:turn:2": {"action": "reload"},
+}
+LOST = {
+    "goal:0:turn:3": {
+        "action": "bug", "title": "Notes are lost", "expected": "The note stays", "actual": "It is gone",
+        "check": {"kind": "text", "value": "milk"},
+    },
+    "judge": {"verdict": "bug", "reason": "Lost data."},
+}
+FIX = {
+    "fix:0": '{"action":"bash"}\necho keep > app.txt',
+    "fix:1": {"action": "submit", "summary": "Keep notes"},
+    "review": {"verdict": "approve", "summary": "Notes are kept now.", "notes": ""},
+}
+
+
+def check(tmp_path, answers, *, app="lose", **options):
+    FakeApp.starts = 0
+    model = Answers(answers)
+    opened = []
+
+    async def open_pr(finding, fix, body):
+        opened.append((finding, fix, body))
+        return {"pr_number": 7, "pr_url": "https://github.com/example/app/pull/7"}
+
+    def source(tree: Path):
+        (tree / "app.txt").write_text(app + "\n")
+
+    bench = AppBench("octo-test", tmp_path / "work", source, launcher=FakeApp)
+    options.setdefault("limits", Limits(goals=1))
+    result = asyncio.run(
+        run_app_check(
+            journal=LocalJournal(model, lambda _line: None), bench=bench,
+            sandbox=lambda commit: LocalGitSandbox(repo_path=bench.repo(), base_commit=commit),
+            run_id="run-1", repo="example/app", flows=[], open_pr=open_pr, **options,
+        )
+    )
+    bench.close()
+    return result, model, opened
+
+
+def test_a_bug_nobody_reported_is_found_proven_fixed_and_offered(tmp_path):
+    result, model, opened = check(tmp_path, {**ADD_A_NOTE, **LOST, **FIX})
+    assert result.status == "completed"
+    [finding] = result.findings
+    assert (finding.status, finding.pr_number) == ("fixed", 7)
+    assert finding.steps == ["opened /", "typed “milk” into “note”", "clicked “add”", "reloaded the page"]
+    [(_, fix, body)] = opened
+    assert fix.files == [{"path": "app.txt", "content": "keep\n"}]
+    assert "failed 3 out of 3 times" in body
+    assert {request.source for request in model.requests} == {"app_check"}
+
+
+def test_a_fix_that_does_not_fix_it_is_never_offered(tmp_path):
+    wrong = {**FIX, "fix:0": '{"action":"bash"}\necho nothing > app.txt'}
+    wrong |= {f"fix:{turn}": {"action": "submit", "summary": "Fixed"} for turn in range(1, 9)}
+    result, _, opened = check(tmp_path, {**ADD_A_NOTE, **LOST, **wrong}, limits=Limits(goals=1, fix_turns=3))
+    assert result.findings[0].status == "confirmed"
+    assert opened == []
+
+
+def test_what_happens_only_sometimes_is_not_called_a_bug(tmp_path):
+    # Starts 1 to 3 look around and try the goal. 4 to 6 try to confirm it.
+    result, _, opened = check(tmp_path, {**ADD_A_NOTE, **LOST}, app="flaky")
+    assert [item.status for item in result.findings] == ["not_repeatable"]
+    assert opened == []
+
+
+def test_the_second_opinion_can_say_no(tmp_path):
+    answers = {**ADD_A_NOTE, **LOST, "judge": {"verdict": "not_a_bug", "reason": "Notes are meant to go."}}
+    result, _, opened = check(tmp_path, answers)
+    assert (result.findings[0].status, result.findings[0].reason) == ("not_a_bug", "Notes are meant to go.")
+    assert opened == []
+
+
+def test_a_model_cannot_claim_a_bug_the_app_does_not_have(tmp_path):
+    result, _, _ = check(tmp_path, {**ADD_A_NOTE, **LOST, "goal:0:turn:4": {"action": "done"}}, app="keep")
+    assert result.findings == []
+
+
+def test_a_crash_is_reported_even_if_the_model_ignores_it(tmp_path):
+    answers = {**ADD_A_NOTE, "goal:0:turn:2": {"action": "done"}, "judge": LOST["judge"], **FIX}
+    result, _, opened = check(tmp_path, answers, app="crash")
+    assert result.findings[0].actual == "the server answered 500 to POST /notes"
+    assert result.findings[0].status == "fixed"
+    assert len(opened) == 1
+
+
+def test_a_bug_with_a_pull_request_is_left_to_its_owner(tmp_path):
+    async def find_offer(_finding):
+        return {"pr_number": 3, "pr_url": "https://github.com/example/app/pull/3"}
+
+    result, model, opened = check(tmp_path, {**ADD_A_NOTE, **LOST}, find_offer=find_offer)
+    assert (result.findings[0].status, result.findings[0].pr_number) == ("confirmed", 3)
+    assert opened == []
+    assert not any(request.role == "fixer" for request in model.requests)
+
+
+def test_a_quota_stop_keeps_what_was_found(tmp_path):
+    retry_at = datetime(2026, 12, 26, tzinfo=UTC)
+    stop = outcome("quota_exhausted", retry_at=retry_at, scope="day_tokens")
+    result, _, _ = check(tmp_path, {**ADD_A_NOTE, "goal:0:turn:2": stop})
+    assert (result.status, result.retry_at) == ("quota_exhausted", retry_at)
+    assert result.goals_tried == ["Add a note and check it stays"]
+
+
+def test_an_app_that_does_not_start_says_why(tmp_path):
+    result, model, _ = check(tmp_path, {}, app="broken")
+    assert result.status == "could_not_start"
+    assert "example log" in result.reason
+    assert model.requests == []
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ("ln -s /etc/passwd app2.txt", "link or a program file"),
+        ("chmod +x app.txt", "link or a program file"),
+        ("mkdir .github; echo x > .github/a.yml", "must not be changed"),
+        ("echo x > octo.yaml", "must not be changed"),
+        ("echo x > .env", "must not be changed"),
+    ],
+)
+def test_a_fix_may_only_change_ordinary_source_files(tmp_path, change, message):
+    bench = AppBench("octo-test", tmp_path / "work", lambda tree: (tree / "app.txt").write_text("lose\n"), launcher=FakeApp)
+    edited = tmp_path / "edited"
+    subprocess.run(["cp", "-r", bench.repo(), edited], check=True)
+    subprocess.run(change, shell=True, cwd=edited, check=True)
+    git(edited, "add", "--all", "--force")
+    result = bench.verify_patch(git(edited, "diff", "--cached", "HEAD"), [{"action": "goto", "path": "/"}], [], [])
+    assert not result["verified"]
+    assert message in result["observation"]
+
+
+def test_a_long_page_still_fits_the_models_limit():
+    page = {
+        "path": "/", "title": "t", "text": "word " * 5000, "text_cut": True, "more_elements": 3,
+        "elements": [{"ref": n, "role": "link", "name": "n" * 60} for n in range(200)],
+    }
+    for cap in (Cap(5500), Cap(5500, strict=True)):
+        assert cap.fits(use_messages("goal", [{"action": "reload"}] * 50, page, "", 3, cap))
+
+
+def test_the_same_bug_keeps_its_id():
+    check_500 = [{"kind": "no_server_error"}]
+    assert fingerprint([], check_500, "the server answered 500 to GET /recipes/1") == fingerprint(
+        [{"action": "reload"}], check_500, "the server answered 500 to GET /recipes/27"
+    )
+
+
+def test_source_archives_cannot_write_outside_their_folder(tmp_path):
+    def archive(link=None):
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode="w:gz") as tar:
+            info = tarfile.TarInfo("app-abc/readme.md")
+            info.size = 2
+            tar.addfile(info, io.BytesIO(b"hi"))
+            if link:
+                member = tarfile.TarInfo("app-abc/link")
+                member.type, member.linkname = tarfile.SYMTYPE, link
+                tar.addfile(member)
+        data.seek(0)
+        return data
+
+    target = tmp_path / "ok"
+    target.mkdir()
+    unpack(archive(), target)
+    assert (target / "readme.md").read_text() == "hi"
+    for link in ("/etc/passwd", "../../secret"):
+        with pytest.raises(tarfile.TarError):
+            unpack(archive(link), target)
+
+
+def test_start_and_status_need_the_shared_token(monkeypatch):
+    async def call(method, headers):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            body = {"json": {"run_id": "run-1", "repo": "example/app"}} if method == "POST" else {}
+            path = "/v1/app-checks" if method == "POST" else "/v1/app-checks/run-1"
+            return (await client.request(method, path, headers=headers, **body)).status_code
+
+    for method in ("POST", "GET"):
+        monkeypatch.setattr(app_check_run, "config", app_check_run.AppCheckSettings())
+        assert asyncio.run(call(method, {})) == 503
+        monkeypatch.setattr(app_check_run, "config", app_check_run.AppCheckSettings(enabled=True, internal_token="example"))
+        assert asyncio.run(call(method, {"X-Octo-Internal": "wrong"})) == 401

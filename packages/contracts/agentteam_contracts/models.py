@@ -220,7 +220,7 @@ class ModelCallRequest(Contract):
     tool_choice: Literal["auto", "required"] | None = None
     sampling: Sampling = Field(default_factory=Sampling)
     taint: int = Field(ge=0, le=3)
-    source: Literal["github_issue", "user_feedback"]
+    source: Literal["github_issue", "user_feedback", "app_check"]
 
 
 class ModelOutcome(Contract):

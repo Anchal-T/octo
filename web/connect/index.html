@@ -67,7 +67,7 @@
     <template id="connect-signed-in">
       <section class="connect__hello" aria-labelledby="connect-head">
         <h1 class="h-section connect__head" id="connect-head">You’re <span class="accent">in</span>.</h1>
-        <p class="sub connect__sub">Next, connect the app you want octo to look after.</p>
+        <p class="sub connect__sub" id="connect-sub">Next, connect the app you want octo to look after.</p>
 
         <div class="surface connect__steps-card">
           <ol class="connect__steps" role="list" aria-label="getting started">
@@ -85,9 +85,15 @@
                 <div class="connect__actions connect__step-action" id="connect-action"></div>
               </div>
             </li>
-            <li class="connect__step connect__step--later">
+            <li class="connect__step connect__step--later" id="check-step">
               <span class="connect__marker" aria-hidden="true"></span>
-              <p class="connect__step-title"><span class="connect__num" aria-hidden="true">03</span><span class="visually-hidden">Step 3: </span>octo gets to know it<span class="visually-hidden">, after that</span></p>
+              <p class="connect__step-title"><span class="connect__num" aria-hidden="true">03</span><span class="visually-hidden">Step 3: </span>octo tries it<span class="visually-hidden">, after that</span></p>
+              <span class="connect__state" id="check-state"></span>
+              <div class="connect__step-detail" id="check-detail" hidden>
+                <p class="connect__step-note" id="check-status" role="status" aria-live="polite">Checking what octo did last…</p>
+                <div id="check-results"></div>
+                <button class="btn btn--primary" type="button" id="check-start" hidden>try my app</button>
+              </div>
             </li>
           </ol>
         </div>

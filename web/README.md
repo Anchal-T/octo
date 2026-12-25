@@ -11,7 +11,7 @@ The design lives in Figma: [octo landing, full page and hero animation storyboar
 - **`/`** (`index.html`): the landing page. Every made-up app, repo and screen on it is sample data and is labelled as such. Its "look after my app" and "sign in" links start the Clerk flow (sign in or sign up); for signed-in visitors the nav shows their account button.
 - **`/sign-in/`** (`sign-in/index.html`): sign in with Clerk.
 - **`/sign-up/`** (`sign-up/index.html`): create an account with Clerk.
-- **`/connect/`** (`connect/index.html`): where people land after signing in or up. It names the next step, connecting the app's repo, and says plainly that this isn't open yet.
+- **`/connect/`** (`connect/index.html`): where people land after signing in or up. They connect the GitHub repo their app lives in, then let octo try the app, follow along and read what it found. Any repo works, a fork or not.
 
 ## Sign-in and the publishable key
 

@@ -78,17 +78,20 @@ class Poller:
         repo = await self.github.get_repo()
         if repo.full_name.casefold() in FORBIDDEN_UPSTREAM_REPOS:
             raise RuntimeError(
-                "GITHUB_REPO must be a fork, never an upstream repository"
+                "GITHUB_REPO is someone else's project; use your own repository or a fork of it"
             )
         if self.github.auth_mode == "app":
             if (
-                not repo.fork
-                or not repo.has_issues
+                not repo.has_issues
                 or not login.endswith("[bot]")
                 or repo.owner_login.casefold() == login.casefold()
             ):
                 raise RuntimeError(
-                    "GITHUB_REPO must be an issues-enabled fork where the GitHub App bot is not the owner"
+                    "GITHUB_REPO must have issues enabled and must not be owned by the GitHub App bot"
+                )
+            if not self.settings.approvers and not repo.owner_is_user:
+                raise RuntimeError(
+                    "set GITHUB_APPROVERS: an organization cannot approve a PR itself"
                 )
             approvers = self.settings.approvers or (repo.owner_login,)
             if any(item.casefold() == login.casefold() for item in approvers):
@@ -98,12 +101,11 @@ class Poller:
             self.approvers = approvers
         else:
             if (
-                not repo.fork
-                or repo.owner_login.casefold() != login.casefold()
+                repo.owner_login.casefold() != login.casefold()
                 or not repo.has_issues
             ):
                 raise RuntimeError(
-                    "GITHUB_REPO must be an issues-enabled fork owned by the bot"
+                    "GITHUB_REPO must have issues enabled and be owned by the token's account"
                 )
             self.approvers = self.settings.approvers
 

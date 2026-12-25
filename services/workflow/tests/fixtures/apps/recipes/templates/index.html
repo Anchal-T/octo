@@ -1,0 +1,7 @@
+<!doctype html>
+<title>my recipes</title>
+<h1>my recipes</h1>
+<a href="/recipes/new">add a recipe</a>
+<ul>
+{% for recipe in recipes %}<li><a href="/recipes/{{ recipe.id }}">{{ recipe.title }}</a></li>{% else %}<li>no recipes yet</li>{% endfor %}
+</ul>

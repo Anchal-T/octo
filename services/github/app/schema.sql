@@ -104,3 +104,11 @@ CREATE TABLE IF NOT EXISTS user_repo_connections (
     repo_full_name TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS app_checks (
+    run_id TEXT PRIMARY KEY,
+    repo_id INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    number INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS app_checks_repo ON app_checks(repo_id, day, number);

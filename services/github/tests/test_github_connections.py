@@ -109,9 +109,9 @@ def test_connect_rejects_invalid_inputs(
 def test_connect_rejects_forbidden_upstream_repos(tmp_path, repo_full_name):
     store = Store(str(tmp_path / "github.sqlite"))
 
-    with pytest.raises(RepoConnectionError, match="upstream"):
+    with pytest.raises(RepoConnectionError, match="someone else's project"):
         connect_repo(store, "user_1", 9001, 12345, repo_full_name, NOW)
-    with pytest.raises(RepoConnectionError, match="upstream"):
+    with pytest.raises(RepoConnectionError, match="someone else's project"):
         connect_repo(
             store,
             "user_1",

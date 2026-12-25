@@ -1,8 +1,7 @@
 """Record which GitHub repository a signed-in Clerk user chose.
 
-Step one only stores the connection. This module does not expose HTTP routes,
-verify GitHub App installations, read issues or comments, or open pull
-requests; those are later steps.
+This module only stores the connection and the checks started for it. The
+routes, the installation check and the pull requests live elsewhere.
 """
 
 import re
@@ -65,7 +64,7 @@ def connect_repo(
         raise RepoConnectionError("repo_full_name must be in owner/name form")
     if repo_full_name.casefold() in FORBIDDEN_UPSTREAM_REPOS:
         raise RepoConnectionError(
-            "repo_full_name must be a fork, never an upstream repository"
+            "that repository is someone else's project; connect your own copy of it"
         )
     created_at = _created_at(now)
 
@@ -103,6 +102,54 @@ def get_connection(store: Store, clerk_user_id: str) -> RepoConnection | None:
             (clerk_user_id,),
         ).fetchone()
     return None if row is None else _connection_row(row)
+
+
+def connection_for_repo(store: Store, repo_full_name: str) -> RepoConnection | None:
+    with store.connection() as connection:
+        row = connection.execute(
+            "SELECT clerk_user_id, installation_id, repo_id, repo_full_name, "
+            "created_at FROM user_repo_connections "
+            "WHERE repo_full_name = ? COLLATE NOCASE ORDER BY created_at DESC LIMIT 1",
+            (repo_full_name,),
+        ).fetchone()
+    return None if row is None else _connection_row(row)
+
+
+def latest_app_check(store: Store, repo_id: int) -> str | None:
+    """The run id of the last check started for this repo."""
+    with store.connection() as connection:
+        row = connection.execute(
+            "SELECT run_id FROM app_checks WHERE repo_id = ? ORDER BY day DESC, number DESC LIMIT 1",
+            (repo_id,),
+        ).fetchone()
+    return None if row is None else str(row["run_id"])
+
+
+def reserve_app_check(
+    store: Store, repo_id: int, now: datetime, *, per_day: int
+) -> str | None:
+    """Take today's next check for this repo, or None when they are used up."""
+    day = now.astimezone(UTC).strftime("%Y%m%d")
+    with store.connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        used = connection.execute(
+            "SELECT COUNT(*) FROM app_checks WHERE repo_id = ? AND day = ?",
+            (repo_id, day),
+        ).fetchone()[0]
+        if used >= per_day:
+            return None
+        run_id = f"r{repo_id}-{day}-{used + 1}"
+        connection.execute(
+            "INSERT INTO app_checks (run_id, repo_id, day, number) VALUES (?, ?, ?, ?)",
+            (run_id, repo_id, day, used + 1),
+        )
+    return run_id
+
+
+def release_app_check(store: Store, run_id: str) -> None:
+    """Give back a check that never started."""
+    with store.connection() as connection:
+        connection.execute("DELETE FROM app_checks WHERE run_id = ?", (run_id,))
 
 
 def disconnect_repo(store: Store, clerk_user_id: str) -> bool:

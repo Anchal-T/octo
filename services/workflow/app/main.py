@@ -52,6 +52,8 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from restate.client_types import HttpError as RestateHttpError
 
+from .app_check_run import app_check
+from .app_check_run import router as app_check_router
 from .caretaker import caretaker
 from .checkpoints import CheckpointError
 from .failure_reconciliation import reconciler
@@ -81,6 +83,7 @@ issue_run = restate.Workflow("IssueRun")
 issue_run_v1 = restate.Workflow("IssueRunV1")
 _model_client: ModelClient | None = None
 app = FastAPI(title="Agent Team Workflow")
+app.include_router(app_check_router)
 
 COLLECT_PATH = "/v1/apps/observations/collect"
 MEMORY_OBSERVATIONS_PATH = "/v1/apps/observations"
@@ -355,7 +358,14 @@ async def run_issue_v1(
 app.mount(
     "/restate/v1",
     restate.app(
-        services=[issue_run, issue_run_v1, issue_run_v2, reconciler, caretaker]
+        services=[
+            issue_run,
+            issue_run_v1,
+            issue_run_v2,
+            app_check,
+            reconciler,
+            caretaker,
+        ]
     ),
 )
 
