@@ -7,7 +7,7 @@
 [pools.neon]
 base_url = "https://<branch-id>-api.ai.<cell>.<region>.aws.neon.tech/v1"
 key_env = "NEON_AI_GATEWAY_TOKEN"
-allowed_models = ["deepseek-v4-1-flash-1017", "gemini-helium"]
+allowed_models = ["deepseek-v4-1-flash-1214-fast", "gemini-helium"]
 adapter = "neon"
 
 # Our own daily token window (UTC) so a silent repricing can't run away.
