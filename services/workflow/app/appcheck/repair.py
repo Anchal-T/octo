@@ -45,6 +45,7 @@ class Fix:
     patch: str
     summary: str
     files: list[dict[str, Any]] = field(default_factory=list)
+    picture: bytes | None = None  # the app working, for its owner
 
 
 def _likely_files(files: list[str], finding: dict[str, Any]) -> list[str]:
@@ -74,12 +75,13 @@ def fix_messages(repo: str, app: dict[str, Any], finding: dict[str, Any], proof:
     return [{"role": "system", "content": _FIX_PROMPT}, {"role": "user", "content": user}]
 
 
-def verify_step(bench: AppBench, finding: dict[str, Any], healthy: list[list[dict[str, Any]]]) -> Callable[..., dict[str, Any]]:
+def verify_step(bench: AppBench, finding: dict[str, Any], healthy: list[list[dict[str, Any]]],
+                on_working: Callable[[str], None]) -> Callable[..., dict[str, Any]]:
     def verify(*, last_diff: str) -> dict[str, Any]:
         if not last_diff.strip():
             result: dict[str, Any] = {"verified": False, "observation": "Nothing was changed yet, so there is nothing to submit."}
         else:
-            result = bench.verify_patch(last_diff, finding["steps"], finding["checks"], healthy)
+            result = bench.verify_patch(last_diff, finding["steps"], finding["checks"], healthy, lambda: on_working(last_diff))
         return ToolStepResult(
             observation=result["observation"],
             exit_code=0 if result["verified"] else 1,
@@ -106,11 +108,18 @@ async def repair(
     fixer_cap: Cap,
     tester_cap: Cap,
     cmd_timeout_s: float,
+    pictures: bool = False,
 ) -> Fix | str:
     """Return the accepted fix, or a sentence on why there is none."""
     sessions = SandboxSessionManager(sandbox)
     notes = ""
-    verify = verify_step(bench, finding, healthy)
+    working: dict[str, bytes | None] = {}
+
+    def on_working(patch: str) -> None:
+        if pictures:
+            working[patch] = bench.picture(patch)
+
+    verify = verify_step(bench, finding, healthy, on_working)
     for attempt in range(1, FIX_ATTEMPTS + 1):
         fixed = await run_fixer_step(
             journal=journal,
@@ -151,7 +160,7 @@ async def repair(
         review = await _review(journal, run_id, finding, patch, attempt, tester_cap)
         if review["verdict"] == "approve":
             files = await journal.run_step(f"files:{finding['id']}:{attempt}", bench.files_after, patch=patch)
-            return Fix(patch, review["summary"] or fixed.summary, files)
+            return Fix(patch, review["summary"] or fixed.summary, files, working.get(patch))
         notes = review["notes"] or review["summary"]
     return f"the reviewer turned the fix down: {notes}"[:400]
 

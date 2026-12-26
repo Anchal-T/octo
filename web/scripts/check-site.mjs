@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Smoke check for the built octo site: the landing page, the Clerk sign-in and
-// sign-up pages and /connect/, each at 1440x900 and 375x812. Every page load gets
+// sign-up pages, /connect/ and /run/, each at 1440x900 and 375x812. Every page load gets
 // a fresh browser profile, so no Clerk cookie is ever set beforehand (signed out).
 //
 //   npm run build && npm run preview            # serves dist/ at http://localhost:4173
@@ -19,12 +19,12 @@ import puppeteer from 'puppeteer-core';
 
 const USAGE = 'usage: node scripts/check-site.mjs [baseUrl] [--no-clerk]   (baseUrl defaults to http://localhost:4173)';
 
-const ROUTES = ['/', '/sign-in/', '/sign-up/', '/connect/'];
+const ROUTES = ['/', '/sign-in/', '/sign-up/', '/connect/', '/run/'];
 const VIEWPORTS = [
   { label: '1440x900', width: 1440, height: 900 },
   { label: '375x812', width: 375, height: 812, isMobile: true, hasTouch: true },
 ];
-const UI_TIMEOUT_MS = 15_000; // a Clerk form, the fallback, or the /connect/ redirect must show up by then
+const UI_TIMEOUT_MS = 15_000; // a Clerk form, the fallback, or the redirect to sign-in must show up by then
 const SETTLE_MS = 1_500; // let a just-mounted form finish rendering before measuring it
 const NAV_TIMEOUT_MS = 30_000;
 const RUN_TIMEOUT_MS = 5 * 60_000;
@@ -174,7 +174,7 @@ function authStateProbe(fallbackSource, fallbackFlags) {
   return { clerk, fallback: match ? match[0] : null, path: location.pathname, text: text.replace(/\s+/g, ' ').trim().slice(0, 120) };
 }
 
-// Installed before /connect/ loads: reports the first signed-in greeting it ever renders.
+// Installed before the page loads: reports the first signed-in greeting it ever renders.
 function watchSignedInCopy(sources) {
   if (window !== window.top || !location.pathname.startsWith('/connect')) return;
   const patterns = sources.map((s) => new RegExp(s));
@@ -351,7 +351,8 @@ async function checkAuthPage(browser, vp, route, add) {
   }
 }
 
-async function checkConnect(browser, vp, add) {
+// /connect/ and /run/: signed out, each sends you to sign in or shows the fallback.
+async function checkMembersPage(browser, vp, route, add) {
   const s = await openPage(browser, vp);
   try {
     let saw = null;
@@ -363,7 +364,7 @@ async function checkConnect(browser, vp, add) {
     const start = Date.now();
     let res = null;
     try {
-      res = await s.page.goto(urlFor('/connect/'), { waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS });
+      res = await s.page.goto(urlFor(route), { waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS });
     } catch (e) {
       if (!isNavigationAbort(e)) throw e; // a redirect that beats DOMContentLoaded is fine
     }
@@ -378,7 +379,7 @@ async function checkConnect(browser, vp, add) {
         break;
       }
       state = (await safeEval(s.page, authStateProbe, FALLBACK.source, FALLBACK.flags)) ?? state;
-      if (state?.fallback && state.path.startsWith('/connect')) {
+      if (state?.fallback && state.path.startsWith(route.slice(0, -1))) {
         outcome = { kind: 'fallback', ms: Date.now() - start };
         break;
       }
@@ -390,17 +391,17 @@ async function checkConnect(browser, vp, add) {
     if (!outcome) {
       add(false, 'signed-out', `in ${secs(UI_TIMEOUT_MS)} it neither went to /sign-in/ nor showed the fallback; now on ${finalPath}, text: ${quote(state?.text || '(empty)', 80)}`);
     } else if (outcome.kind === 'redirect') {
-      if (noClerk) add(false, 'signed-out', `went to ${outcome.path} after ${secs(outcome.ms)} in a --no-clerk run; expected the fallback on /connect/`);
+      if (noClerk) add(false, 'signed-out', `went to ${outcome.path} after ${secs(outcome.ms)} in a --no-clerk run; expected the fallback on ${route}`);
       else add(true, 'signed-out', `sent to ${outcome.path} after ${secs(outcome.ms)}`);
     } else {
-      add(true, 'signed-out', `fallback ${quote(state.fallback)} shown on /connect/ after ${secs(outcome.ms)}${noClerk ? '' : ' (no redirect to sign-in)'}`);
+      add(true, 'signed-out', `fallback ${quote(state.fallback)} shown on ${route} after ${secs(outcome.ms)}${noClerk ? '' : ' (no redirect to sign-in)'}`);
     }
 
     if (saw) add(false, 'signed-in-copy', `showed signed-in copy while signed out: ${quote(saw)}`);
     else add(true, 'signed-in-copy', 'never showed “Hi ” or “You’re in.” while signed out');
 
-    // When /connect/ stays put (the fallback), it is a page people read, so hold it to the same rules.
-    if (finalPath.startsWith('/connect')) {
+    // When the page stays put (the fallback), it is a page people read, so hold it to the same rules.
+    if (finalPath.startsWith(route.slice(0, -1))) {
       await checkH1(s.page, add);
       await checkOverflow(s.page, add);
     }
@@ -442,7 +443,8 @@ try {
     '/': (vp, add) => checkLanding(browser, vp, add),
     '/sign-in/': (vp, add) => checkAuthPage(browser, vp, '/sign-in/', add),
     '/sign-up/': (vp, add) => checkAuthPage(browser, vp, '/sign-up/', add),
-    '/connect/': (vp, add) => checkConnect(browser, vp, add),
+    '/connect/': (vp, add) => checkMembersPage(browser, vp, '/connect/', add),
+    '/run/': (vp, add) => checkMembersPage(browser, vp, '/run/', add),
   };
   for (const route of ROUTES) {
     // Both viewports load in parallel; lines print in a fixed order once both are done.

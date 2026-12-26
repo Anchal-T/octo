@@ -139,3 +139,14 @@ CREATE TABLE IF NOT EXISTS app_check_run (
     result_json TEXT,
     updated_at TEXT NOT NULL
 );
+-- What octo did during a repo's latest check, with pictures. Not copied row by row:
+-- check_story.py saves it once, when the check ends.
+CREATE TABLE IF NOT EXISTS app_check_event (
+    run_id TEXT NOT NULL,
+    repo_id INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    event_json TEXT NOT NULL,
+    jpeg BLOB,
+    PRIMARY KEY (run_id, seq)
+);
+CREATE INDEX IF NOT EXISTS app_check_event_repo ON app_check_event(repo_id);

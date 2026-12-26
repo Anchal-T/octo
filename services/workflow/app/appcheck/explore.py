@@ -18,6 +18,7 @@ from .bench import (
     describe_step,
     event_problem,
 )
+from .story import Story
 
 FOUND_LIMIT = 8
 _CHECK_KINDS = {"text", "no_text", "url"}
@@ -302,7 +303,7 @@ def survey_findings(survey: dict[str, Any]) -> list[dict[str, Any]]:
 
 async def try_goal(
     journal: StepJournal, bench: AppBench, run_id: str, number: int, goal: str, *, turns: int, cap: Cap,
-    controls: Controls,
+    controls: Controls, story: Story,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]] | None]:
     """Use the app towards one goal. Returns what broke and, if it worked, the steps."""
     name = f"goal:{number}"
@@ -311,6 +312,7 @@ async def try_goal(
     if "lost" in page or not page["done"]:
         return [], None
     controls.look(page)
+    await story.add("step", describe_step(start), goal=number + 1, photo=bench.picture, page=page["path"][:300])
     trail = [start]
     note = ""
     checked = 0
@@ -337,6 +339,10 @@ async def try_goal(
             if "lost" in result:
                 return crashes, None
             if action == "check":
+                await story.add(
+                    "saw", describe_step({"action": "check", "check": check}) if result["holds"] else describe_failure(check),
+                    goal=number + 1, outcome=None if result["holds"] else "failed",
+                )
                 if result["holds"]:
                     trail = [*trail, {"action": "check", "check": check}]
                     checked = len(trail)
@@ -371,6 +377,10 @@ async def try_goal(
             controls.use(page, step)
         controls.look(after)
         page = after
+        await story.add(
+            "step", describe_step(step), goal=number + 1, outcome=None if after["done"] else "failed",
+            photo=bench.picture, page=after["path"][:300], point=after.get("at"),
+        )
         if not after["done"]:
             note = f"“{describe_step(step)}” did not work: {after['error']}"
             # The app is started again and your earlier steps repeated, so look afresh.

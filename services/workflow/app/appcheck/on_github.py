@@ -14,10 +14,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import os
+import queue
 import re
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from collections.abc import Callable
@@ -27,6 +30,9 @@ from typing import Any
 
 import httpx
 from agentteam_contracts import (
+    AppCheckActivity,
+    AppCheckActivityBatch,
+    AppCheckActivityUpload,
     AppCheckResult,
     AppCheckStart,
     GithubWriteOutcome,
@@ -41,11 +47,15 @@ from .local import MAX_WAIT_S, LocalJournal, copy_source
 from .offer import pull_request
 from .repair import Fix
 from .run import Limits, run_app_check
+from .story import Story
 
 AUDIENCE = "octo"
 TOKEN_REUSE_S = 120.0  # GitHub's identity tokens live for a few minutes
 MODEL_TIMEOUT_S = 660.0
 RETRY_WAITS_S = (2.0, 5.0, 15.0, 45.0)
+STORY_EVERY_S = 2.0
+STORY_BATCH = 50
+STORY_BATCH_CHARS = 1_200_000  # the backend takes 2 MB at a time
 
 
 def say(line: str) -> None:
@@ -88,10 +98,11 @@ class Backend:
             self._token = (response.json()["value"], self._clock())
         return self._token[0]
 
-    def _send(self, method: str, path: str, body: Any = None, *, timeout: float = 90) -> httpx.Response:
+    def _send(self, method: str, path: str, body: Any = None, *, timeout: float = 90,
+              waits: tuple[float, ...] = RETRY_WAITS_S) -> httpx.Response:
         """Every route may be asked twice: each call names what it is about."""
         problem = ""
-        for wait in (*RETRY_WAITS_S, None):
+        for wait in (*waits, None):
             try:
                 response = self._http.request(
                     method, f"{self._run}/{path}", json=body, timeout=timeout,
@@ -114,6 +125,10 @@ class Backend:
     def stage(self, stage: str) -> None:
         self._send("POST", "stage", {"stage": stage})
 
+    def activity(self, items: list[AppCheckActivityUpload]) -> None:
+        body = AppCheckActivityBatch(items=items).model_dump(mode="json")
+        self._send("POST", "activity", body, timeout=20, waits=(2.0,))
+
     def call_model(self, request: ModelCallRequest) -> ModelOutcome:
         answer = self._send("POST", "model", request.model_dump(mode="json"), timeout=MODEL_TIMEOUT_S)
         return ModelOutcome.model_validate(answer.json())
@@ -134,16 +149,72 @@ class Backend:
         self._send("POST", "finish", result.model_dump(mode="json"))
 
 
+def _size(item: AppCheckActivityUpload) -> int:
+    return len(item.picture or "") + 6 * len(item.detail or "")  # at worst, one character is six in JSON
+
+
+class StorySender:
+    """Sends what octo does from a thread of its own, so the check never waits for it.
+
+    What can't be sent is dropped: the result matters, and it goes another way.
+    """
+
+    def __init__(self, send: Callable[[list[AppCheckActivityUpload]], None], *, every_s: float = STORY_EVERY_S) -> None:
+        self._send = send
+        self._every_s = every_s
+        self._waiting: queue.SimpleQueue[AppCheckActivityUpload | None] = queue.SimpleQueue()
+        self._closing = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="octo-story", daemon=True)
+        self._thread.start()
+
+    def tell(self, activity: AppCheckActivity, picture: bytes | None) -> None:
+        encoded = base64.b64encode(picture).decode() if picture else None
+        self._waiting.put(AppCheckActivityUpload(**activity.model_dump(), picture=encoded))
+
+    def close(self, timeout_s: float = 30.0) -> None:
+        self._closing.set()
+        self._waiting.put(None)
+        self._thread.join(timeout_s)
+
+    def _run(self) -> None:
+        while (first := self._waiting.get()) is not None:
+            self._closing.wait(self._every_s)
+            batch, size = [first], _size(first)
+            while len(batch) < STORY_BATCH and size < STORY_BATCH_CHARS:
+                try:
+                    item = self._waiting.get_nowait()
+                except queue.Empty:
+                    break
+                if item is None:
+                    self._waiting.put(None)  # for the outer loop
+                    break
+                batch.append(item)
+                size += _size(item)
+            try:
+                self._send(batch)
+            except Exception as error:  # noqa: BLE001 - see above
+                say(f"some progress was not shown ({type(error).__name__})")
+
+
 class GithubJournal(LocalJournal):
     """Asks the models without holding up the rest of the check."""
 
-    def __init__(self, backend: Backend) -> None:
+    def __init__(self, backend: Backend, story: Story) -> None:
         super().__init__(backend.call_model, lambda _line: None)
+        self.story = story
 
     async def call_model(self, name: str, request: ModelCallRequest) -> tuple[ModelOutcome, str]:
+        started = time.monotonic()
         answered = await super().call_model(name, request)
         say(f"asked the {request.role}: {answered[0].outcome}")
+        await self.story.model(name, request, answered[0], time.monotonic() - started)
         return answered
+
+    async def run_step(self, name: str, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        started = time.monotonic()
+        result = await super().run_step(name, fn, *args, **kwargs)
+        await self.story.tool(name, kwargs, result, time.monotonic() - started)
+        return result
 
 
 async def check(folder: Path, backend: Backend, *, launcher: Callable[..., Any] | None = None,
@@ -183,13 +254,16 @@ async def check(folder: Path, backend: Backend, *, launcher: Callable[..., Any] 
             return sandbox(bench, commit)
         return DockerSandbox(image=TOOLS_IMAGE, repo_path=bench.repo(), base_commit=commit)
 
+    sender = StorySender(backend.activity)
+    story = Story(sender.tell)
     try:
         return await run_app_check(
-            journal=GithubJournal(backend), bench=bench, sandbox=new_sandbox, run_id=start.run_id,
+            journal=GithubJournal(backend, story), bench=bench, sandbox=new_sandbox, run_id=start.run_id,
             repo=start.repo, flows=start.flows, limits=limits or Limits(), open_pr=open_pr,
-            find_offer=find_offer, on_stage=on_stage,
+            find_offer=find_offer, on_stage=on_stage, story=story,
         )
     finally:
+        await asyncio.to_thread(sender.close)
         await asyncio.to_thread(bench.close)
 
 

@@ -1,7 +1,7 @@
 """What octo is asked to try out, and what it found."""
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field
 
@@ -62,6 +62,45 @@ class AppCheckStage(Contract):
     stage: Literal["starting_app", "using_app", "confirming", "fixing"]
 
 
+class AppCheckActivity(Contract):
+    """One thing octo did in the app, in words its owner can follow."""
+
+    seq: int = Field(ge=1, le=10_000)
+    at: datetime
+    kind: Literal[
+        "stage", "app",  # how far the check is, and what kind of app it found
+        "goal", "step", "saw", "problem", "goal_end",  # using the app
+        "repeated", "decided", "fixing", "fixed",  # one finding
+        "model", "tool",  # the journal: every model call and everything run
+    ]
+    text: str = Field(max_length=400)
+    # A model's reply, a command's output or the change itself.
+    detail: str | None = Field(default=None, max_length=4000)
+    goal: int | None = Field(default=None, ge=1)
+    finding_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{16}$")
+    outcome: Literal[
+        "works", "problem", "unfinished", "failed", "bug", "not_a_bug", "not_repeatable", "completed", "stopped"
+    ] | None = None
+    has_picture: bool = False
+    # For a step: the page it ended on, and where on the picture before it octo pointed.
+    page: str | None = Field(default=None, max_length=300)
+    point: tuple[Annotated[float, Field(ge=0, le=1)], Annotated[float, Field(ge=0, le=1)]] | None = None
+    # For the journal.
+    name: str | None = Field(default=None, max_length=160)
+    role: str | None = Field(default=None, max_length=40)
+    model: str | None = Field(default=None, max_length=120)
+    took_ms: int | None = Field(default=None, ge=0)
+    tokens: int | None = Field(default=None, ge=0)
+
+
+class AppCheckActivityUpload(AppCheckActivity):
+    picture: str | None = Field(default=None, max_length=200_000)  # a JPEG, in base64
+
+
+class AppCheckActivityBatch(Contract):
+    items: list[AppCheckActivityUpload] = Field(min_length=1, max_length=50)
+
+
 class AppCheckState(Contract):
     """Progress of the latest check, for the website and the CLI."""
 
@@ -69,3 +108,6 @@ class AppCheckState(Contract):
     repo: str
     stage: str
     result: AppCheckResult | None = None
+    # Only for checks on GitHub's machines, and only for the latest check of a repo.
+    activity: list[AppCheckActivity] = Field(default_factory=list)
+    github_url: str | None = None

@@ -246,6 +246,19 @@ class AppBench:
         raise AssertionError("unreachable")
 
     @_one_at_a_time
+    def picture(self, patch: str = "") -> bytes | None:
+        """The page as it is now, or None. It never moves the app or stops a check."""
+        app = self._apps.get(patch)
+        if app is None:
+            return None
+        try:
+            return app.picture()
+        except Exception:  # noqa: BLE001 - see above
+            # The browser may be gone, so the next step starts from a fresh app.
+            self._trails.pop(patch, None)
+            return None
+
+    @_one_at_a_time
     def replay(self, steps: Trail, checks: list[dict[str, Any]], patch: str = "") -> dict[str, Any]:
         """Do the whole thing again on a fresh app.
 
@@ -288,7 +301,8 @@ class AppBench:
         return {"confirmed": same, "times": REPLAYS, **first}
 
     @_one_at_a_time
-    def verify_patch(self, patch: str, steps: Trail, checks: list[dict[str, Any]], healthy: list[Trail]) -> dict[str, Any]:
+    def verify_patch(self, patch: str, steps: Trail, checks: list[dict[str, Any]], healthy: list[Trail],
+                     on_working: Callable[[], None] = lambda: None) -> dict[str, Any]:
         """Does the changed app work now, and does what worked before still work?"""
         try:
             changed = self.files_after(patch)
@@ -308,6 +322,7 @@ class AppBench:
                     "observation": f"Still broken ({where}): {result['error']}\n"
                     f"The page shows:\n{result['text']}\nServer log:\n{result.get('logs', '')}",
                 }
+            on_working()
             for flow in healthy:
                 again = self.replay(flow, [], patch)
                 if not again.get("ok"):

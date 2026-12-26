@@ -27,6 +27,7 @@ from pydantic import BaseModel
 
 from .activity import ACTIVITY_MAX_ITEMS, ActivityReader
 from .auth import GithubAppTokenSource, StaticTokenSource, TokenSource
+from .check_story import fetch_story, read_events, read_picture
 from .clerk_auth import ClerkAuthError, ClerkJwtVerifier, ClerkVerifier
 from .client import GithubClient, GithubFailure
 from .connections import (
@@ -565,11 +566,39 @@ def create_app(
         }
 
     @app.get("/v1/connections/me/check", response_model=AppCheckState | None)
-    async def read_app_check(request: Request) -> AppCheckState | None:
-        """The latest check of the signed-in person's app, or null before the first."""
+    async def read_app_check(
+        request: Request, after: int = Query(default=0, ge=0)
+    ) -> AppCheckState | None:
+        """The latest check of the signed-in person's app, or null before the first.
+
+        `after` leaves out the activity that the page already has.
+        """
         active = _runtime(request)
         record = await _own_connection(request, active)
-        return await _latest_check(active, record)
+        state = await _latest_check(active, record)
+        if state is None:
+            return None
+        if state.result is not None:
+            await asyncio.to_thread(fetch_story, active.store, state.run_id)
+        return state.model_copy(update={"activity": read_events(active.store, state.run_id, after)})
+
+    @app.get("/v1/connections/me/check/pictures/{seq}", response_class=Response)
+    async def read_app_check_picture(
+        request: Request, seq: int, run_id: str = Query(max_length=40)
+    ) -> Response:
+        """The app as octo saw it after one step of the latest check."""
+        active = _runtime(request)
+        record = await _own_connection(request, active)
+        picture = None
+        if run_id == latest_app_check(active.store, record.repo_id):
+            picture = read_picture(active.store, run_id, seq)
+        if picture is None:
+            raise HTTPException(status_code=404, detail="there is no such picture")
+        return Response(
+            picture,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+        )
 
     @app.post(
         "/v1/connections/me/check", status_code=202, response_model=AppCheckState

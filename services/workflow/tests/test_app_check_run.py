@@ -19,6 +19,7 @@ from services.workflow.app.appcheck.explore import (
 )
 from services.workflow.app.appcheck.local import LocalJournal
 from services.workflow.app.appcheck.run import Limits, run_app_check
+from services.workflow.app.appcheck.story import STEPS_LIMIT, Story
 from services.workflow.app.main import app
 from services.workflow.app.repo_actions import parse_raw_action
 from services.workflow.app.sandbox import LocalGitSandbox
@@ -297,3 +298,70 @@ def test_an_apps_own_git_settings_never_run_anything(tmp_path):
     make_repo(tree)
     git(tree, "status")
     assert not ran.exists()
+
+
+def told(tmp_path, answers, **options):
+    items = []
+    result, _, _ = check(tmp_path, answers, story=Story(lambda item, picture: items.append((item, picture))), **options)
+    return result, items
+
+
+def test_the_owner_can_follow_what_octo_does(tmp_path):
+    result, items = told(tmp_path, {**ADD_A_NOTE, **LOST, **FIX})
+    [finding] = result.findings
+    assert [item.text for item, _ in items if item.kind == "stage"] == [
+        "starting_app", "using_app", "confirming", "fixing", "done",
+    ]
+    assert [item.seq for item, _ in items] == list(range(1, len(items) + 1))
+    items = [(item, picture) for item, picture in items if item.kind not in {"stage", "app"}]
+    assert [(item.kind, item.goal, item.outcome) for item, _ in items] == [
+        ("step", None, None), ("goal", 1, None), *[("step", 1, None)] * 4, ("problem", 1, None),
+        ("goal_end", 1, "problem"), ("repeated", None, None), ("decided", None, "bug"), ("fixing", None, None),
+        ("fixed", None, None),
+    ]
+    assert "+keep" in items[-1][0].detail
+    assert [item.text for item, _ in items if item.goal and item.kind == "step"] == finding.steps
+    assert {item.finding_id for item, _ in items if item.kind in {"problem", "repeated", "decided", "fixed"}} == {finding.id}
+    pictures = {item.kind: picture for item, picture in items}
+    assert b"milk" not in pictures["repeated"]  # before: the note is gone
+    assert b"milk" in pictures["fixed"]  # after: it stays
+
+
+def test_the_story_says_what_worked_and_what_only_looked_wrong(tmp_path):
+    answers = {**ADD_A_NOTE, "goal:0:turn:3": {"action": "check", "kind": "text", "value": "milk"}, "goal:0:turn:4": {"action": "done"}}
+    _, items = told(tmp_path / "works", answers, app="keep")
+    assert [item.outcome for item, _ in items if item.kind == "goal_end"] == ["works"]
+    assert "saw that the page shows “milk”" in [item.text for item, _ in items]
+    _, items = told(tmp_path / "meant", {**ADD_A_NOTE, **LOST, "judge": {"verdict": "not_a_bug", "reason": "Notes are meant to go."}})
+    assert [(item.outcome, item.text) for item, _ in items if item.kind == "decided"] == [("not_a_bug", "Notes are meant to go.")]
+    _, items = told(tmp_path / "stops", {**ADD_A_NOTE, "goal:0:turn:1": outcome("failed", error_code="blocked", reason="stopped")})
+    assert (items[-1][0].kind, items[-1][0].outcome) == ("goal_end", "unfinished")
+
+
+def test_a_story_that_breaks_changes_nothing(tmp_path, monkeypatch):
+    def broken(*_args):
+        raise RuntimeError("example")
+
+    expected = check(tmp_path / "a", {**ADD_A_NOTE, **LOST, **FIX})[0]
+    assert check(tmp_path / "b", {**ADD_A_NOTE, **LOST, **FIX}, story=Story(broken))[0] == expected
+    monkeypatch.setattr(FakeApp, "picture", broken)
+    result, items = told(tmp_path / "c", {**ADD_A_NOTE, **LOST, **FIX})
+    assert result == expected
+    assert not any(item.has_picture for item, _ in items)
+
+
+def test_a_long_story_keeps_room_for_what_was_found():
+    items = []
+    story = Story(lambda item, picture: items.append((item, picture)))
+
+    async def tell():
+        for _ in range(STEPS_LIMIT + 5):
+            await story.add("step", "x" * 500, photo=lambda: b"x" * 100_000)
+        await story.add("repeated", "example", photo=lambda: b"x" * 100_000)
+        await story.add("fixed", "example", picture=b"x" * 200_000)  # too large to send
+
+    asyncio.run(tell())
+    assert len(items) == STEPS_LIMIT + 2
+    assert sum(picture is not None for _, picture in items[:-2]) == 30
+    assert [item.has_picture for item, _ in items[-2:]] == [True, False]
+    assert len(items[0][0].text) == 400

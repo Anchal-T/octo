@@ -37,8 +37,9 @@ Row = dict[str, Any]
 # (table, primary key values) -> the whole row, or None when it was deleted.
 Changes = dict[tuple[str, tuple[Any, ...]], Row | None]
 
-# Every table that is saved, with its primary key. `lease` is missing on purpose: it
-# only orders cycles inside one process.
+# Every table that is saved row by row and loaded at start, with its primary key.
+# `lease` is missing on purpose: it only orders cycles inside one process. So is
+# `app_check_event`, which holds pictures: see `save_story`.
 TABLES: dict[str, tuple[str, ...]] = {
     "meta": ("repo_id", "key"),
     "issue": ("repo_id", "issue_key"),
@@ -208,6 +209,38 @@ class DurableCopy:
         if self._pending and not self._stale:
             logger.error("durable_unsaved rows=%s", len(self._pending))
 
+    # -- stories: written whole and read on demand, outside the row by row copy ---
+
+    def save_story(self, repo_id: int, rows: list[Row]) -> None:
+        """Replace what is saved for this repo with the story of its latest check."""
+        try:
+            with self._open() as connection, connection.transaction():
+                if not self._still_ours(connection):
+                    raise StaleWriter("another process has taken over the github database")
+                connection.execute("DELETE FROM github.app_check_event WHERE repo_id = %s", (repo_id,))
+                with connection.cursor() as cursor:
+                    cursor.executemany(
+                        "INSERT INTO github.app_check_event (run_id, repo_id, seq, event_json, jpeg) "
+                        "VALUES (%(run_id)s, %(repo_id)s, %(seq)s, %(event_json)s, %(jpeg)s)",
+                        rows,
+                    )
+        except (psycopg.Error, OSError) as error:
+            raise DurableError(f"a story could not be saved ({type(error).__name__})") from None
+
+    def load_story(self, run_id: str) -> list[Row]:
+        try:
+            with self._open() as connection:
+                return connection.execute(
+                    "SELECT * FROM github.app_check_event WHERE run_id = %s", (run_id,)
+                ).fetchall()
+        except (psycopg.Error, OSError) as error:
+            raise DurableError(f"a story could not be read ({type(error).__name__})") from None
+
+    def _still_ours(self, connection: psycopg.Connection[Any]) -> bool:
+        # The lock holds off a newer process until this transaction ends.
+        held = connection.execute("SELECT epoch FROM github.writer FOR SHARE").fetchone()
+        return held["epoch"] == self._epoch
+
     # -- the saving thread -----------------------------------------------------
 
     def _run(self) -> None:
@@ -263,10 +296,7 @@ class DurableCopy:
         tables = ",".join(sorted({table for table, _ in batch}))
         try:
             with self._open() as connection, connection.transaction():
-                held = connection.execute(
-                    "SELECT epoch FROM github.writer FOR SHARE"
-                ).fetchone()
-                if held["epoch"] != self._epoch:
+                if not self._still_ours(connection):
                     self._stale = True
                     logger.error("durable_stale epoch=%s", self._epoch)
                     return StaleWriter(

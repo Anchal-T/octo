@@ -5,6 +5,7 @@ the model and Docker are stand-ins.
 """
 
 import asyncio
+import base64
 import json
 import re
 import threading
@@ -19,7 +20,7 @@ import yaml
 from agentteam_contracts import ModelCallRequest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from services.github.app import github_checks
+from services.github.app import check_story, github_checks
 from services.github.app.settings import (
     APP_CHECK_WORKFLOW,
     GithubSettings,
@@ -116,7 +117,7 @@ class ToBackend(httpx.BaseTransport):
             ) as client:
                 box.append(
                     await client.request(
-                        request.method, request.url.path, content=request.read(),
+                        request.method, request.url.raw_path.decode(), content=request.read(),
                         headers={k: v for k, v in request.headers.items() if k != "host"},
                     )
                 )
@@ -172,6 +173,35 @@ def test_a_check_goes_from_the_button_to_a_pull_request(tmp_path, capsys, lose_a
     assert {(call.target, call.source, call.model) for call in world.model_calls} == {
         ("example-org/shop", "app_check", None)
     }
+    # Its owner sees each step, and the app before and after.
+    story = {item["kind"]: item for item in state["activity"]}
+    count = len(state["activity"])
+    assert [item["seq"] for item in state["activity"]] == list(range(1, count + 1))
+    journal = {item["name"]: item for item in state["activity"] if item["kind"] in {"model", "tool"}}
+    said = {name: journal[name]["text"] for name in ("plan:0", "goal:0:turn:0", "goal:0:step:1", "goal:0:turn:3")}
+    assert said == {
+        "plan:0": "plans 1 thing to try", "goal:0:turn:0": "types “milk” into item 1",
+        "goal:0:step:1": "clicked “add”", "goal:0:turn:3": "reports a bug: Notes are lost",
+    }
+    assert journal["plan:0"]["model"] == "example-model"
+    assert journal["plan:0"]["tokens"] == 2
+    texts = [item["text"] for item in journal.values()]
+    for text in ("runs echo keep > app.txt", "exit 0, changed app.txt", "the app works with the change", "same result 3 times out of 3"):
+        assert text in texts
+    assert "+keep" in story["fixed"]["detail"]
+    assert state["github_url"] == "https://github.com/example-org/shop/actions/runs/555"
+    assert "typed “milk” into “note”" in [item["text"] for item in state["activity"]]
+    assert story["repeated"]["finding_id"] == story["fixed"]["finding_id"] == finding["id"]
+    before, after = (
+        asyncio.run(world.website("GET", f"{CHECK}/pictures/{story[kind]['seq']}?run_id={RUN}")) for kind in ("repeated", "fixed")
+    )
+    assert before.headers["content-type"] == "image/jpeg"
+    assert before.headers["x-content-type-options"] == "nosniff"
+    assert "private" in before.headers["cache-control"]
+    assert b"milk" not in before.content
+    assert b"milk" in after.content
+    later = asyncio.run(world.website("GET", f"{CHECK}?after={count - 1}")).json()
+    assert [item["kind"] for item in later["activity"]] == ["stage"]
     # Anyone can read a public repo's log.
     log = capsys.readouterr().out
     assert "== fixing" in log
@@ -303,6 +333,81 @@ async def test_what_a_run_may_ask_for_is_limited(tmp_path, monkeypatch):
     assert world.shop.pulls == {}
     big = await world.runner("POST", "stage", json={"stage": "x" * github_checks.MAX_BODY_BYTES})
     assert big.status_code == 413
+
+
+JPEG = b"\xff\xd8\xff example"
+
+
+def happened(seq, picture=JPEG, **changes):
+    return {
+        "seq": seq, "at": NOW.isoformat(), "kind": "step", "text": f"step {seq}",
+        "picture": base64.b64encode(picture).decode() if picture else None, **changes,
+    }
+
+
+@pytest.mark.anyio
+async def test_what_a_run_tells_is_checked_and_limited(tmp_path, monkeypatch):
+    world = GithubWorld(tmp_path)
+    await world.website("POST")
+
+    async def tell(*items, **options):
+        return (await world.runner("POST", "activity", json={"items": list(items)}, **options)).status_code
+
+    assert await tell(happened(1)) == 409  # not begun
+    await world.runner("POST", "start")
+    assert await tell(happened(1), token=identity(repository_id="3")) == 404
+    assert await tell(happened(1), happened(2, None)) == 204
+    assert await tell(happened(1, text="something else")) == 204  # sent twice, kept once
+    assert await tell(happened(3, b"<script>")) == 422
+    assert await tell(happened(3, JPEG + b"x" * check_story.PICTURE_BYTES)) == 422
+    assert await tell(happened(3, None) | {"picture": "not base64!"}) == 422
+    assert await tell(happened(3, None, text="x" * 401)) == 422
+    monkeypatch.setattr(check_story, "PICTURES_PER_CHECK", 1)
+    assert await tell(happened(3)) == 429
+    monkeypatch.setattr(check_story, "EVENTS_PER_CHECK", 2)
+    assert await tell(happened(3, None)) == 429
+
+    shown = (await world.website("GET")).json()["activity"]
+    assert [(item["text"], item["has_picture"]) for item in shown] == [("step 1", True), ("step 2", False)]
+    assert (await world.website("GET", f"{CHECK}/pictures/1?run_id={RUN}")).content == JPEG
+    for missing in (f"2?run_id={RUN}", f"9?run_id={RUN}", "1?run_id=r2-20261224-1"):
+        assert (await world.website("GET", f"{CHECK}/pictures/{missing}")).status_code == 404
+    world.connect("someone-else", "example-org/other", 3)
+    theirs = {"Authorization": "Bearer someone-else", "x-edge-token": "example-edge"}
+    assert (await world.call("GET", f"{CHECK}/pictures/1?run_id={RUN}", headers=theirs)).status_code == 404
+    done = {"run_id": RUN, "repo": "example-org/shop", "status": "completed"}
+    await world.runner("POST", "finish", json=done)
+    assert await tell(happened(3, None)) == 409
+
+
+@pytest.mark.anyio
+async def test_only_the_latest_checks_pictures_are_kept(tmp_path):
+    world = GithubWorld(tmp_path)
+    for number in (1, 2):
+        run_id = f"r2-20261225-{number}"
+        assert (await world.website("POST")).json()["run_id"] == run_id
+        await world.runner("POST", "start", run_id=run_id)
+        await world.runner("POST", "activity", run_id=run_id, json={"items": [happened(1)]})
+        done = {"run_id": run_id, "repo": "example-org/shop", "status": "completed"}
+        await world.runner("POST", "finish", run_id=run_id, json=done)
+    with world.runtime.store.connection() as connection:
+        rows = connection.execute("SELECT run_id FROM app_check_event").fetchall()
+    assert [row["run_id"] for row in rows] == ["r2-20261225-2"]
+
+
+def _fails(*_args):
+    raise check_story.StoryFull("example")
+
+
+def test_progress_that_cannot_be_sent_does_not_stop_the_check(tmp_path, monkeypatch, capsys):
+    world = GithubWorld(tmp_path, answers=ADD_A_NOTE | LOST | FIX)
+    asyncio.run(world.website("POST"))
+    monkeypatch.setattr(github_checks, "add_events", _fails)
+    assert run_on_github(world, tmp_path) == 0
+    state = asyncio.run(world.website("GET")).json()
+    assert state["result"]["findings"][0]["status"] == "fixed"
+    assert state["activity"] == []
+    assert "some progress was not shown" in capsys.readouterr().out
 
 
 @pytest.mark.anyio

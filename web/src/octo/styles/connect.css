@@ -138,20 +138,12 @@
 .connect__step-detail[hidden],
 .connect__step-detail > [hidden] { display: none; }
 
-/* What octo found, inside step 03. */
-#check-results { width: 100%; }
-.connect__findings { display: grid; gap: var(--space-md); list-style: none; }
-.connect__finding {
-  display: grid; gap: var(--space-2xs, 4px); justify-items: start;
-  padding-top: var(--space-md); border-top: 1px solid var(--rule);
-  font-size: var(--text-sm); line-height: 1.55; overflow-wrap: anywhere;
-}
-.connect__finding-title { font-size: var(--text-md); font-weight: 500; }
-.connect__finding-note,
-.connect__finding details { color: var(--muted); }
-.connect__finding summary { cursor: pointer; border-radius: 2px; }
-.connect__finding summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.connect__finding-steps { margin-block: var(--space-xs); padding-left: 1.4em; list-style: decimal; }
+/* The file to add, inside step 03. */
+#check-results { width: 100%; display: grid; gap: var(--space-sm); justify-items: start; }
+#check-results:empty { display: none; }
+#check-results details { width: 100%; font-size: var(--text-sm); color: var(--muted); }
+#check-results summary { cursor: pointer; border-radius: 2px; }
+#check-results summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .connect__log {
   max-height: 180px; overflow: auto; padding: var(--space-sm);
   border-radius: var(--radius-sm); background: var(--tint-soft);

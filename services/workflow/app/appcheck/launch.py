@@ -10,6 +10,7 @@ running app does not: it can't email anyone or call a payment provider.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import queue
@@ -304,6 +305,9 @@ class AppProcess:
 
     def check(self, check: dict[str, Any]) -> bool:
         return bool(self.request("check", check=check)["holds"])
+
+    def picture(self) -> bytes:
+        return base64.b64decode(self.request("picture", timeout_s=15)["jpeg"])
 
     def logs(self, lines: int = 40) -> str:
         result = self._compose("logs", "--no-color", "--no-log-prefix", "--tail", str(lines), *self._app_services, timeout_s=30)

@@ -16,6 +16,7 @@ are let in, and only for the check that octo itself started for that repo.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections import Counter, defaultdict
@@ -28,6 +29,7 @@ from urllib.parse import quote
 import httpx
 import jwt
 from agentteam_contracts import (
+    AppCheckActivityBatch,
     AppCheckResult,
     AppCheckStage,
     AppCheckStart,
@@ -39,6 +41,13 @@ from agentteam_contracts import (
 )
 from fastapi import APIRouter, HTTPException, Path, Request
 
+from .check_story import (
+    NotAPicture,
+    StoryFull,
+    add_events,
+    forget_older,
+    save_story,
+)
 from .client import GithubFailure
 from .jwks import JwksError, JwksKeys, JwksUnavailable
 from .pr_service import open_draft_pull_request
@@ -124,7 +133,8 @@ class CheckRow:
         if reason:
             result = AppCheckResult(run_id=self.run_id, repo=repo, status="failed", reason=reason)
         return AppCheckState(
-            run_id=self.run_id, repo=repo, stage="done" if result else self.stage, result=result
+            run_id=self.run_id, repo=repo, stage="done" if result else self.stage, result=result,
+            github_url=f"https://github.com/{repo}/actions/runs/{self.github_run}" if self.github_run else None,
         )
 
 
@@ -253,6 +263,7 @@ def runner_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
             update_check(
                 active.store, run_id, active.poller.clock(), github_run=claims.github_run, stage="starting_app"
             )
+            forget_older(active.store, run_id, check.repo_id)
         return active, check, access
 
     async def enter_open(request: Request, run_id: str) -> tuple[Runtime, CheckRow, RepoAccess]:
@@ -281,6 +292,16 @@ def runner_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
     async def stage(run_id: str, request: Request, body: AppCheckStage) -> None:
         active, _, _ = await enter_open(request, run_id)
         update_check(active.store, run_id, active.poller.clock(), stage=body.stage)
+
+    @router.post(RUNNER_PREFIX + "{run_id}/activity", status_code=204)
+    async def activity(run_id: str, request: Request, body: AppCheckActivityBatch) -> None:
+        active, check, _ = await enter_open(request, run_id)
+        try:
+            add_events(active.store, run_id, check.repo_id, body.items)
+        except NotAPicture as error:
+            raise HTTPException(422, str(error)) from error
+        except StoryFull as error:
+            raise HTTPException(429, str(error)) from error
 
     @router.post(RUNNER_PREFIX + "{run_id}/model", response_model=ModelOutcome)
     async def model(run_id: str, request: Request, body: ModelCallRequest) -> ModelOutcome:
@@ -347,6 +368,7 @@ def runner_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
             result_json=json.dumps(result.model_dump(mode="json")),
         )
         await active.store.flush()
+        await asyncio.to_thread(save_story, active.store, run_id, check.repo_id)
         used.pop(run_id, None)
         offered.pop(run_id, None)
 

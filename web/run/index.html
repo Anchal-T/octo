@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>octo is using your app</title>
+    <meta name="description" content="Watch octo use your app, step by step, and see what it found." />
+    <meta name="robots" content="noindex" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/src/octo/styles/run.css" />
+    <noscript><style>.run__loading { display: none; }</style></noscript>
+  </head>
+  <body>
+    <a class="skip" href="#main">skip to content</a>
+    <div class="page run">
+      <header class="run__bar">
+        <div class="container run__bar-inner">
+          <a class="run__brand" href="/">
+            <svg class="octo-mark run__brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3C7.6 3 5 6.2 5 10c0 2.4 1 4 2.4 5l-2.2 4.6c-.2.6.4 1 .9.6L8.8 17l.8 3.8c.1.6.9.6 1 0l.7-3.4h1.4l.7 3.4c.1.6.9.6 1 0l.8-3.8 2.7 3.2c.5.4 1.1 0 .9-.6L16.6 15c1.4-1 2.4-2.6 2.4-5 0-3.8-2.6-7-7-7z"/><circle cx="9.6" cy="9.8" r="1.1" style="fill:var(--eye)"/><circle cx="14.4" cy="9.8" r="1.1" style="fill:var(--eye)"/></svg>
+            <span>octo</span>
+          </a>
+          <div class="run__account">
+            <a class="run__setup" href="/connect/">your repo</a>
+            <div class="run__user" id="run-user"></div>
+          </div>
+        </div>
+        <div class="sec-head" aria-hidden="true"><div class="container"></div></div>
+      </header>
+      <main id="main" class="run__main">
+        <div id="run-view">
+          <p class="run__loading" role="status">loading…</p>
+          <noscript><p class="run__loading">This page needs JavaScript to show what octo is doing.</p></noscript>
+        </div>
+      </main>
+    </div>
+
+    <!-- Nothing to watch: no repo, no check yet, or something is wrong. run.ts fills it in. -->
+    <template id="run-empty">
+      <section class="run__empty container">
+        <svg class="octo-mark run__empty-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3C7.6 3 5 6.2 5 10c0 2.4 1 4 2.4 5l-2.2 4.6c-.2.6.4 1 .9.6L8.8 17l.8 3.8c.1.6.9.6 1 0l.7-3.4h1.4l.7 3.4c.1.6.9.6 1 0l.8-3.8 2.7 3.2c.5.4 1.1 0 .9-.6L16.6 15c1.4-1 2.4-2.6 2.4-5 0-3.8-2.6-7-7-7z"/><circle cx="9.6" cy="9.8" r="1.1" style="fill:var(--eye)"/><circle cx="14.4" cy="9.8" r="1.1" style="fill:var(--eye)"/></svg>
+        <h1 class="run__empty-title" data-empty-title></h1>
+        <p class="run__empty-text" data-empty-text role="status"></p>
+        <div class="btn-row" data-empty-actions></div>
+      </section>
+    </template>
+
+    <template id="run-page">
+      <header class="run__head container">
+        <div class="run__headline">
+          <h1 class="run__repo" data-repo></h1>
+          <p class="run__status" data-status role="status" aria-live="polite"></p>
+        </div>
+        <dl class="run__clock"><dt data-clock-label>running for</dt><dd data-clock>0 s</dd></dl>
+        <div class="run__head-actions">
+          <a class="btn btn--secondary btn--sm" data-github target="_blank" rel="noopener" hidden>open on github</a>
+          <button class="btn btn--primary btn--sm" type="button" data-again hidden>try it again</button>
+        </div>
+      </header>
+
+      <div class="sec-head" aria-hidden="true"><div class="container"></div></div>
+      <ol class="run__stages container" data-stages aria-label="how far octo is"></ol>
+      <div class="sec-head" aria-hidden="true"><div class="container"></div></div>
+
+      <section class="run__watch container" aria-labelledby="watch-title">
+        <h2 class="visually-hidden" id="watch-title">Your app, as octo uses it</h2>
+        <div class="surface player" data-player>
+          <div class="player__bar">
+            <p class="player__where"><span>your app</span><span class="player__page" data-page>/</span></p>
+            <span class="player__mode" data-mode></span>
+          </div>
+          <div class="player__body">
+            <div class="player__screen" data-screen>
+              <img class="player__shot" alt="" data-shot />
+              <img class="player__shot" alt="" data-shot />
+              <p class="player__wait" data-wait></p>
+              <div class="player__arm-layer" aria-hidden="true">
+                <div class="player__arm" data-arm>
+                  <div class="player__sway"><!-- include: src/octo/partials/arm.html --></div>
+                  <span class="player__tap"></span><span class="player__tap player__tap--outer"></span>
+                </div>
+              </div>
+            </div>
+            <div class="player__side">
+              <p class="player__side-head"><svg class="octo-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3C7.6 3 5 6.2 5 10c0 2.4 1 4 2.4 5l-2.2 4.6c-.2.6.4 1 .9.6L8.8 17l.8 3.8c.1.6.9.6 1 0l.7-3.4h1.4l.7 3.4c.1.6.9.6 1 0l.8-3.8 2.7 3.2c.5.4 1.1 0 .9-.6L16.6 15c1.4-1 2.4-2.6 2.4-5 0-3.8-2.6-7-7-7z"/><circle cx="9.6" cy="9.8" r="1.1" style="fill:var(--eye)"/><circle cx="14.4" cy="9.8" r="1.1" style="fill:var(--eye)"/></svg><span>octo</span></p>
+              <p class="player__goal" data-goal></p>
+              <ol class="player__steps" data-steps tabindex="0" aria-label="what octo did for this goal"></ol>
+              <div class="player__note"><p class="player__note-title" data-note-title></p><p class="player__note-text" data-note></p></div>
+            </div>
+          </div>
+          <div class="player__controls" data-controls hidden>
+            <button class="player__button" type="button" data-play>play</button>
+            <input class="player__range" type="range" min="0" max="0" value="0" data-range aria-label="step" />
+            <span class="player__count" data-count></span>
+            <button class="player__button" type="button" data-follow hidden>back to live</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="run__section container" data-findings-section aria-labelledby="findings-title" hidden>
+        <h2 class="run__title" id="findings-title" data-findings-title></h2>
+        <div data-findings></div>
+      </section>
+
+      <section class="run__section container" data-goals-section aria-labelledby="goals-title" hidden>
+        <h2 class="run__title" id="goals-title">What octo tried</h2>
+        <ol class="run__goals" data-goals></ol>
+        <div data-let-go></div>
+      </section>
+
+      <section class="run__section container" data-time-section aria-labelledby="time-title" hidden>
+        <div class="run__journal-head">
+          <h2 class="run__title" id="time-title">Where the time went</h2>
+          <p class="time__key"><span class="time__key-model">models thinking</span><span class="time__key-tool">octo in your app</span></p>
+        </div>
+        <!-- The journal below says the same in words, and the player's slider reaches every picture. -->
+        <div class="time" data-time aria-hidden="true">
+          <div class="time__stages" data-time-stages></div>
+          <div class="time__lanes" data-time-lanes><span class="time__head" data-time-head></span></div>
+          <div class="time__ticks" data-time-ticks></div>
+        </div>
+      </section>
+
+      <section class="run__section run__records container" data-journal-section aria-labelledby="journal-title" hidden>
+        <div class="run__journal-side">
+          <div class="run__journal-head">
+            <h2 class="run__title" id="journal-title">The journal</h2>
+            <div class="run__filter" role="group" aria-label="show">
+              <button type="button" data-filter="all" aria-pressed="true">everything</button>
+              <button type="button" data-filter="model" aria-pressed="false">model calls</button>
+              <button type="button" data-filter="tool" aria-pressed="false">steps run</button>
+            </div>
+          </div>
+          <div class="journal" data-journal data-show="all">
+            <div class="journal__row journal__row--head" aria-hidden="true"><span>#</span><span>who</span><span>what happened</span><span>entry</span><span>took</span></div>
+            <ol data-journal-rows></ol>
+            <p class="journal__live" data-journal-live hidden>working on the next step</p>
+          </div>
+        </div>
+        <aside class="run__facts" aria-labelledby="facts-title">
+          <h2 class="run__title" id="facts-title">This run</h2>
+          <dl data-facts></dl>
+        </aside>
+      </section>
+    </template>
+
+    <script type="module" src="/src/octo/ts/run.ts"></script>
+  </body>
+</html>

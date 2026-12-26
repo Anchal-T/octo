@@ -192,9 +192,9 @@
   transform: translate(var(--tx, 0px), var(--ty, 0px)) rotate(var(--tr, 0deg)) scale(var(--ts));
   transition: transform 520ms var(--ease-in-out);
 }
-.demo__arm-art { position: absolute; left: -30px; top: -30px; max-width: none; overflow: visible; }
-.demo__arm-body { fill: var(--tint); }
-.demo__arm-rings circle { fill: var(--card); stroke: var(--accent); stroke-width: 1.5; }
+.demo__arm > svg { position: absolute; left: -30px; top: -30px; max-width: none; overflow: visible; }
+.arm__body { fill: var(--tint); }
+.arm__rings circle { fill: var(--card); stroke: var(--accent); stroke-width: 1.5; }
 .demo__tap { position: absolute; left: -17px; top: -17px; width: 34px; height: 34px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--accent); opacity: 0; --peak: 0.6; }
 .demo__tap--outer { left: -26px; top: -26px; width: 52px; height: 52px; box-shadow: inset 0 0 0 1px var(--accent); --peak: 0.35; }
 @keyframes demo-tap {

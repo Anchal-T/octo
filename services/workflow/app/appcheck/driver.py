@@ -280,6 +280,7 @@ class Driver:
     def step(self, step: dict) -> dict:
         self.events = []
         action = step["action"]
+        at = self._point(step)
         try:
             self._perform(action, step)
         except Exception as error:  # noqa: BLE001 - reported to the caller
@@ -287,7 +288,19 @@ class Driver:
             message = str(error).split("Call log:")[0].strip()[:300]
             return {"done": False, "error": message, **self.look()}
         self._settle()
-        return {"done": True, **self.look()}
+        return {"done": True, "at": at, **self.look()}
+
+    def _point(self, step: dict) -> list[float] | None:
+        """Where on the screen the thing to use is now, from 0 to 1. Only for showing it."""
+        if "selector" not in step:
+            return None
+        try:
+            box = self.page.locator(step["selector"]).first.bounding_box(timeout=1000)
+            size = self.page.viewport_size
+            x, y = (box["x"] + box["width"] / 2) / size["width"], (box["y"] + box["height"] / 2) / size["height"]
+        except Exception:  # noqa: BLE001 - the step itself reports what is wrong
+            return None
+        return [round(x, 4), round(y, 4)] if 0 <= x <= 1 and 0 <= y <= 1 else None
 
     def _perform(self, action: str, step: dict) -> None:
         if action == "goto":
@@ -385,6 +398,29 @@ class Driver:
             "events": self.events[:20],
         }
 
+    def picture(self) -> dict:
+        """What the page looks like now, small enough to send. Nothing in it changes."""
+        session = self.context.new_cdp_session(self.page)
+        try:
+            view = session.send("Page.getLayoutMetrics")["cssVisualViewport"]
+            shot = session.send(
+                "Page.captureScreenshot",
+                {
+                    "format": "jpeg",
+                    "quality": 45,
+                    "clip": {
+                        "x": view["pageX"],
+                        "y": view["pageY"],
+                        "width": view["clientWidth"],
+                        "height": view["clientHeight"],
+                        "scale": 800 / view["clientWidth"],
+                    },
+                },
+            )
+        finally:
+            session.detach()
+        return {"jpeg": shot["data"]}
+
     def check(self, check: dict) -> dict:
         kind = check["kind"]
         value = " ".join(str(check.get("value", "")).split()).casefold()
@@ -424,7 +460,7 @@ def main() -> None:
                 result = find_app(**request)
             else:
                 driver = driver or Driver()
-                if op not in {"open", "step", "check"}:
+                if op not in {"open", "step", "check", "picture"}:
                     raise ValueError(f"unknown op {op}")
                 result = getattr(driver, op)(**request)
             reply = {"ok": True, "result": result}

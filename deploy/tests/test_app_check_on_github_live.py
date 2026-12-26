@@ -4,6 +4,7 @@ Only GitHub and the model are stand-ins.
 """
 
 import asyncio
+import json
 import os
 import shutil
 import socket
@@ -17,7 +18,7 @@ from fastapi import FastAPI
 from hypercorn.asyncio import serve
 from hypercorn.config import Config
 
-from deploy.tests.test_app_check_on_github import RUN, GithubWorld, identity
+from deploy.tests.test_app_check_on_github import CHECK, RUN, GithubWorld, identity
 from services.workflow.app.appcheck.bench import make_repo
 from services.workflow.app.appcheck.launch import TOOLS_IMAGE
 from services.workflow.tests.app_check_fakes import APPS, TODO_ANSWERS
@@ -74,6 +75,25 @@ def test_the_real_command_fixes_a_real_app(tmp_path):
     assert done.returncode == 0, done.stdout + done.stderr
     [pull] = world.shop.pulls.values()
     assert pull["draft"] is True
-    result = asyncio.run(world.website("GET")).json()["result"]
+    state = asyncio.run(world.website("GET")).json()
+    result = state["result"]
+    # Real pictures of the real app, and the fixed one looks different.
+    story = {item["kind"]: item for item in state["activity"]}
+    assert all(item["has_picture"] for item in state["activity"] if item["kind"] == "step")
+    before, after = (
+        asyncio.run(world.website("GET", f"{CHECK}/pictures/{story[kind]['seq']}?run_id={RUN}")).content
+        for kind in ("repeated", "fixed")
+    )
+    assert before.startswith(b"\xff\xd8\xff")
+    assert after.startswith(b"\xff\xd8\xff")
+    assert before != after
+    if keep := os.environ.get("OCTO_KEEP_STORY"):  # example data for looking at the page
+        folder = Path(keep)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "state.json").write_text(json.dumps(state))
+        for item in state["activity"]:
+            if item["has_picture"]:
+                picture = asyncio.run(world.website("GET", f"{CHECK}/pictures/{item['seq']}?run_id={RUN}"))
+                (folder / f"{item['seq']}.jpg").write_bytes(picture.content)
     assert [finding["status"] for finding in result["findings"]] == ["fixed"]
     assert "Finished to-dos" not in done.stdout + done.stderr

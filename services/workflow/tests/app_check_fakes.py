@@ -108,6 +108,10 @@ class FakeApp:
     def check(self, check):
         return (check["value"] in "\n".join(self.shown)) == (check["kind"] == "text")
 
+    def picture(self):
+        """Not a real picture, but it starts like one and says what was on the page."""
+        return b"\xff\xd8\xff" + "\n".join(self.shown).encode()
+
     def logs(self, lines=40):
         return "example server log"
 

@@ -18,6 +18,8 @@ export const ROUTES = {
   signUp: '/sign-up/',
   /** Where people land after signing in or up: the next step, connecting a repo. */
   afterAuth: '/connect/',
+  /** Where people watch octo use their app. */
+  run: '/run/',
 } as const;
 
 declare global {

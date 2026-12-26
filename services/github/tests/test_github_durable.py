@@ -6,8 +6,16 @@ from datetime import timedelta
 
 import psycopg
 import pytest
+from agentteam_contracts import AppCheckActivityUpload
 from psycopg.rows import dict_row
 
+from services.github.app.check_story import (
+    add_events,
+    fetch_story,
+    read_events,
+    read_picture,
+    save_story,
+)
 from services.github.app.connections import (
     connect_repo,
     disconnect_repo,
@@ -148,7 +156,7 @@ def test_the_copy_has_the_columns_and_keys_of_the_working_file(url, opened):
                 "SELECT name FROM main.sqlite_master WHERE type = 'table'"
             )
         }
-    assert everything == {*TABLES, "lease", "schema_version"}
+    assert everything == {*TABLES, "lease", "schema_version", "app_check_event"}
 
 
 @pytest.mark.anyio
@@ -306,6 +314,44 @@ async def test_connecting_a_repo_is_saved_before_it_is_confirmed(url, tmp_path):
         )
     assert refused.status_code == 503
     assert len(saved(url, "user_repo_connections")) == 1
+
+
+def tell(store, run_id, *, repo_id=2):
+    add_events(store, run_id, repo_id, [
+        AppCheckActivityUpload(seq=1, at=NOW, kind="step", text="opened /", picture="/9j/AAAA"),
+        AppCheckActivityUpload(seq=2, at=NOW, kind="step", text="went back"),
+    ])
+
+
+@pytest.mark.anyio
+async def test_a_story_is_saved_once_and_read_only_when_wanted(url, opened):
+    first, copy = opened("a")
+    contacted = copy.connections
+    tell(first, "r2-1")
+    await first.flush()
+    assert copy.connections == contacted  # nothing yet: the check is still going
+    save_story(first, "r2-1", 2)
+    assert copy.connections == contacted + 1
+
+    second, copy = opened("b")
+    contacted = copy.connections
+    assert read_events(second, "r2-1") == []  # a start doesn't load pictures
+    for _ in range(3):
+        fetch_story(second, "r2-1")
+        fetch_story(second, "a-check-from-before-stories")
+    assert copy.connections == contacted + 2
+    assert [event.text for event in read_events(second, "r2-1")] == ["opened /", "went back"]
+    assert read_picture(second, "r2-1", 1) == b"\xff\xd8\xff\x00\x00\x00"
+    assert read_picture(second, "r2-1", 2) is None
+
+    tell(second, "r2-2")
+    tell(second, "r3-1", repo_id=3)
+    save_story(second, "r3-1", 3)
+    save_story(second, "r2-2", 2)
+    assert {row["run_id"] for row in saved(url, "app_check_event")} == {"r2-2", "r3-1"}
+    # The process that a deploy replaced can't put its own back.
+    save_story(first, "r2-1", 2)
+    assert {row["run_id"] for row in saved(url, "app_check_event")} == {"r2-2", "r3-1"}
 
 
 def test_closing_saves_what_is_left(url, tmp_path):

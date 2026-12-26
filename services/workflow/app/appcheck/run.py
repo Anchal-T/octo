@@ -23,6 +23,7 @@ from .explore import (
     try_goal,
 )
 from .repair import Fix, repair
+from .story import Story
 
 # Order of repair: crashes and lost data matter more than a missing picture.
 _ORDER = {"no_server_error": 0, "text": 1, "no_text": 1, "url": 1, "no_missing_page": 2, "no_script_error": 3, "no_broken_image": 4}
@@ -68,7 +69,9 @@ async def run_app_check(
     open_pr: OpenPr,
     find_offer: FindOffer | None = None,
     on_stage: Callable[[str], None] = lambda _stage: None,
+    story: Story | None = None,
 ) -> AppCheckResult:
+    story = story or Story()
     findings: list[AppFinding] = []
     goals: list[str] = []
     healthy: list[list[dict[str, Any]]] = []
@@ -80,16 +83,22 @@ async def run_app_check(
             goals_tried=goals, flows_working=len(healthy), findings=findings, **extra,
         )
 
+    async def enter(stage: str) -> None:
+        on_stage(stage)
+        await story.add("stage", stage)
+
     try:
-        on_stage("starting_app")
+        await enter("starting_app")
         app = await journal.run_step("prepare", bench.prepare)
         if "error" in app:
             return result("could_not_start", app["error"])
         app["flows"] = [*flows, *app["flows"]]
+        await story.add("app", f"{app['kind']} app, {len(app['files'])} files")
 
-        on_stage("using_app")
+        await enter("using_app")
         survey = await journal.run_step("survey", bench.survey)
         pages = len(survey["pages"])
+        await story.add("step", f"looked around: opened {pages} page{'' if pages == 1 else 's'}", photo=bench.picture)
         planned = await plan_goals(
             journal, run_id, app, survey, limit=max(limits.goals, len(app["flows"])), cap=limits.reproducer_cap
         )
@@ -98,10 +107,20 @@ async def run_app_check(
 
         async def pursue(goal: str) -> None:
             goals.append(goal)
-            broken, worked = await try_goal(
-                journal, bench, run_id, len(goals) - 1, goal, turns=limits.turns, cap=limits.reproducer_cap,
-                controls=controls,
-            )
+            number = len(goals)
+            await story.add("goal", goal.partition(". First add what")[0], goal=number)
+            broken: list[dict[str, Any]] = []
+            worked = None
+            try:
+                broken, worked = await try_goal(
+                    journal, bench, run_id, number - 1, goal, turns=limits.turns, cap=limits.reproducer_cap,
+                    controls=controls, story=story,
+                )
+            finally:
+                for finding in broken:
+                    await story.add("problem", finding["title"], goal=number, finding_id=finding["id"])
+                outcome = "problem" if broken else "works" if worked else "unfinished"
+                await story.add("goal_end", "", goal=number, outcome=outcome)
             found.extend(broken)
             if worked:
                 healthy.append(worked)
@@ -117,7 +136,7 @@ async def run_app_check(
             if stopped.outcome.outcome != "failed" or not found:
                 raise
 
-        on_stage("confirming")
+        await enter("confirming")
         found = list({item["id"]: item for item in reversed(found)}.values())
         found.sort(key=lambda item: (_ORDER[item["checks"][0]["kind"]], item["id"]))
         confirmed: list[tuple[dict[str, Any], dict[str, Any]]] = []
@@ -126,9 +145,15 @@ async def run_app_check(
                 f"confirm:{finding['id']}", bench.confirm, steps=finding["steps"], checks=finding["checks"]
             )
             if not proof["confirmed"]:
+                await story.add("decided", "it didn't happen every time", finding_id=finding["id"], outcome="not_repeatable")
                 findings.append(_public(finding, "not_repeatable"))
                 continue
+            await story.add(
+                "repeated", f"tried it {REPLAYS} more times on a fresh copy, same result",
+                finding_id=finding["id"], photo=bench.picture,
+            )
             real, reason = await judge(journal, run_id, finding, proof, cap=limits.tester_cap)
+            await story.add("decided", reason, finding_id=finding["id"], outcome="bug" if real else "not_a_bug")
             await record(
                 journal, run_id, f"finding:{finding['id']}", "app_finding",
                 {"finding": finding, "error": proof["error"], "is_bug": real, "reason": reason},
@@ -144,7 +169,7 @@ async def run_app_check(
             if again.get("ok"):
                 guards.append(flow)
 
-        on_stage("fixing")
+        await enter("fixing")
         tried = 0
         for finding, proof in confirmed:
             # Its owner may be working on that PR, or may have said no by closing it.
@@ -156,21 +181,24 @@ async def run_app_check(
             if tried > limits.fixes:
                 findings.append(_public(finding, "confirmed", reason="left for the next check"))
                 continue
+            await story.add("fixing", finding["title"], finding_id=finding["id"])
             fix = await repair(
                 journal=journal, bench=bench, sandbox=sandbox, run_id=run_id, repo=repo, app=app,
                 finding=finding, proof=proof, healthy=guards, turns=limits.fix_turns,
                 fixer_cap=limits.fixer_cap, tester_cap=limits.tester_cap, cmd_timeout_s=limits.cmd_timeout_s,
+                pictures=story.told,
             )
             if isinstance(fix, str):
                 findings.append(_public(finding, "confirmed", reason=fix))
                 continue
+            await story.add("fixed", fix.summary, finding_id=finding["id"], picture=fix.picture, detail=fix.patch)
             opened = await open_pr(finding, fix, pr_body(run_id, finding, proof, fix, guards))
             findings.append(_public(finding, "fixed", **{"reason": fix.summary, "patch": fix.patch[:200_000], **opened}))
     except ModelStopped as stopped:
         outcome = stopped.outcome
         status = outcome.outcome if outcome.outcome in {"quota_exhausted", "throttled"} else "failed"
         return result(status, f"the model stopped answering ({outcome.outcome})", retry_at=outcome.retry_at)
-    on_stage("done")
+    await enter("done")
     return result("completed")
 
 

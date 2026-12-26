@@ -237,7 +237,9 @@ class Store:
         self.path = path
         # Which repository the rows belong to; 0 is the polled one. See `for_repo`.
         self.repo_id = 0
-        self._durable: DurableCopy | None = None
+        self.durable: DurableCopy | None = None
+        # Finished checks whose story this machine already looked for.
+        self.stories_fetched: set[str] = set()
         self._commit_lock = threading.Lock()
         self.busy_timeout_ms = busy_timeout_ms
         self._receipt_locks: WeakValueDictionary[str, asyncio.Lock] = (
@@ -271,7 +273,7 @@ class Store:
         if durable is not None:
             with self.connection() as connection:
                 durable.start(connection)
-            self._durable = durable
+            self.durable = durable
 
     def for_repo(self, repo_id: int) -> "Store":
         """The same database, limited to one repository's rows."""
@@ -285,12 +287,12 @@ class Store:
         Call it before an effect that must not be repeated, and before telling a
         person that something was saved. Does nothing without a Postgres copy.
         """
-        if self._durable is not None:
-            await self._durable.flush()
+        if self.durable is not None:
+            await self.durable.flush()
 
     def close(self) -> None:
-        if self._durable is not None:
-            self._durable.close()
+        if self.durable is not None:
+            self.durable.close()
 
     def adopt_repo_file(self, path: Path, repo_id: int) -> None:
         """Take in a database from when every connected repo had a file of its own."""
@@ -311,15 +313,15 @@ class Store:
     def connection(self) -> Iterator[sqlite3.Connection]:
         connection = self.connect()
         try:
-            if self._durable is not None:
+            if self.durable is not None:
                 connection.executescript(_CAPTURE)
             yield connection
-            if self._durable is not None and connection.in_transaction:
+            if self.durable is not None and connection.in_transaction:
                 changes = self._changes(connection)
                 # Hand rows over in the order they were committed.
                 with self._commit_lock:
                     connection.commit()
-                    self._durable.enqueue(changes)
+                    self.durable.enqueue(changes)
             else:
                 connection.commit()
         except Exception:

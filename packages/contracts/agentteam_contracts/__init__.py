@@ -1,4 +1,7 @@
 from .app_check import (
+    AppCheckActivity,
+    AppCheckActivityBatch,
+    AppCheckActivityUpload,
     AppCheckRequest,
     AppCheckResult,
     AppCheckStage,
@@ -116,13 +119,16 @@ from .tasks import (
 )
 
 __all__ = [
+    "AdmissionRequest",
+    "AppCheckActivity",
+    "AppCheckActivityBatch",
+    "AppCheckActivityUpload",
     "AppCheckRequest",
     "AppCheckResult",
     "AppCheckStage",
     "AppCheckStart",
     "AppCheckState",
     "AppFinding",
-    "AdmissionRequest",
     "AppScope",
     "ApprovalDecision",
     "ApprovalRequest",
