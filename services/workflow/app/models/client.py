@@ -565,7 +565,7 @@ class ModelClient:
                 return outcome
 
             model_reported, text, tool_calls, tokens_in, tokens_out = completed
-            if model_reported != pin.model:
+            if not pool.is_answer_from(pin.model, model_reported):
                 outcome = self._result(
                     "failed",
                     request,

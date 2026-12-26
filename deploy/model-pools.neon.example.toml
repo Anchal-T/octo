@@ -10,6 +10,11 @@ key_env = "NEON_AI_GATEWAY_TOKEN"
 allowed_models = ["deepseek-v4-1-flash-1214-fast", "gemini-helium"]
 adapter = "neon"
 
+# The name Neon puts on this model's answers. octo refuses an answer from any
+# other name, so a model that is missing here fails with `model_mismatch`.
+[pools.neon.reported_as]
+"deepseek-v4-1-flash-1214-fast" = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+
 # Our own daily token window (UTC) so a silent repricing can't run away.
 [pools.neon.limits]
 tpd = 2000000

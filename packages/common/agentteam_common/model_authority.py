@@ -34,6 +34,12 @@ class Pool:
     # Model id -> sampling fields the provider rejects for that model; they
     # are left out of the request body and its identity hash.
     omit_sampling: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    # Model id -> the exact name the provider puts on that model's answers, when it
+    # differs from the id. Any other name is still refused as a model mismatch.
+    reported_as: Mapping[str, str] = field(default_factory=dict)
+
+    def is_answer_from(self, model: str, reported: str | None) -> bool:
+        return reported in (model, self.reported_as.get(model, model))
 
 
 @dataclass(frozen=True)
@@ -181,6 +187,15 @@ def _external_pools(path: str | None) -> dict[str, Pool]:
                 f"pool {name!r} allowed_models must be a non-empty string array"
             )
         omit_sampling = _omit_sampling(name, config.get("omit_sampling", {}), model_ids)
+        reported_as = config.get("reported_as", {})
+        if not isinstance(reported_as, dict):
+            raise TypeError(f"pool {name!r} reported_as must be a TOML table")
+        for model_id, reported in reported_as.items():
+            if model_id not in model_ids or not isinstance(reported, str) or not reported:
+                raise ValueError(
+                    f"pool {name!r} reported_as must map a model in allowed_models "
+                    "to the name its provider reports"
+                )
         if not isinstance(extra_fields, dict):
             raise TypeError(f"pool {name!r} extra_fields must be a TOML table")
         reserved_fields = {
@@ -233,6 +248,7 @@ def _external_pools(path: str | None) -> dict[str, Pool]:
             extra_fields=extra_fields,
             adapter=str(adapter),
             omit_sampling=omit_sampling,
+            reported_as=reported_as,
         )
         pools[name] = pool
     return pools

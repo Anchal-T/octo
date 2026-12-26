@@ -606,6 +606,14 @@ class DockerSandbox(_BaseGitSandbox):
                 "256",
                 "--label",
                 SANDBOX_LABEL,
+                # `docker cp` can keep the host user as owner of the files, and git
+                # refuses a repository that belongs to somebody else.
+                "-e",
+                "GIT_CONFIG_COUNT=1",
+                "-e",
+                "GIT_CONFIG_KEY_0=safe.directory",
+                "-e",
+                "GIT_CONFIG_VALUE_0=/workspace",
                 "-w",
                 "/workspace",
                 self.image,
