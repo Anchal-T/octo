@@ -34,6 +34,8 @@ from .findings import (
     TaskResolveResult,
 )
 from .lessons import (
+    RuntimeLessonClose,
+    RuntimeLessonClosureRecord,
     RuntimeLessonQuery,
     RuntimeLessonQueryResult,
     RuntimeLessonRecord,
@@ -198,6 +200,8 @@ __all__ = [
     "RunStatus",
     "RunStatusV2",
     "RunWrite",
+    "RuntimeLessonClose",
+    "RuntimeLessonClosureRecord",
     "RuntimeLessonQuery",
     "RuntimeLessonQueryResult",
     "RuntimeLessonRecord",
