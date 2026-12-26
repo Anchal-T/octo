@@ -155,6 +155,9 @@ function connectError(status: number, body: unknown): ConnectError {
     case 401:
       return { message: 'Your sign-in has a problem. Sign in again, then try connecting.' };
     case 403:
+      if ((body as { detail?: unknown } | null)?.detail === 'you need write access to that repository') {
+        return { message: 'You need write access to that repo to connect it. Ask its owner, or choose another one.' };
+      }
       return { message: 'We could not confirm that install. Try connecting again.' };
     case 409:
       return { message: 'Choose exactly one repository for octo, then try again.' };

@@ -27,6 +27,13 @@ class InstallVerificationError(ValueError):
     pass
 
 
+class WriteAccessError(InstallVerificationError):
+    """The person can see the repository but may not change it."""
+
+    def __init__(self) -> None:
+        super().__init__("you need write access to that repository")
+
+
 @dataclass(frozen=True)
 class VerifiedInstallation:
     installation_id: int
@@ -225,6 +232,26 @@ def verified_repo_from_item(
     )
 
 
+def can_write(item: dict) -> bool:
+    """Whether the signed-in person may push to this repository.
+
+    octo reads the code, posts findings and opens pull requests, so being able to
+    see a repository is not enough. No answer from GitHub counts as no.
+    """
+    permissions = item.get("permissions")
+    if not isinstance(permissions, dict):
+        return False
+    return any(permissions.get(name) is True for name in ("push", "maintain", "admin"))
+
+
+def writable_repositories(items: list[dict]) -> list[dict]:
+    """The repositories the person may connect; refuses when none of them is."""
+    writable = [item for item in items if can_write(item)]
+    if items and not writable:
+        raise WriteAccessError()
+    return writable
+
+
 async def _verify_installation_with_token(
     http: httpx.AsyncClient,
     user_token: str,
@@ -265,7 +292,7 @@ async def verify_installation_and_list_repositories(
     )
     return VerifiedInstallationRepositories(
         installation=installation,
-        repositories=repositories,
+        repositories=writable_repositories(repositories),
     )
 
 
@@ -281,15 +308,18 @@ async def list_verified_repo_installations(
         for item in installations
         if (installation := _verified_installation_from_item(item)) is not None
     ]
-    pairs: list[VerifiedRepoInstallation] = []
+    found: list[tuple[VerifiedInstallation, dict]] = []
     for installation in verified_installations:
         repositories = await list_installation_repositories(
             http, user_token, installation.installation_id
         )
-        pairs.extend(
-            verified_repo_from_item(installation, item) for item in repositories
-        )
-    return pairs
+        found.extend((installation, item) for item in repositories)
+    writable = writable_repositories([item for _, item in found])
+    return [
+        verified_repo_from_item(installation, item)
+        for installation, item in found
+        if item in writable
+    ]
 
 
 async def verify_repo_for_installation(
@@ -300,10 +330,11 @@ async def verify_repo_for_installation(
     repo_id: int,
     repo_full_name: str,
 ) -> VerifiedRepoInstallation:
-    verified = await verify_installation_and_list_repositories(
-        http, settings, code, installation_id
+    user_token = await _user_token_for_code(http, settings, code)
+    installation = await _verify_installation_with_token(
+        http, user_token, installation_id
     )
-    for item in verified.repositories:
+    for item in await list_installation_repositories(http, user_token, installation_id):
         if item.get("id") != repo_id:
             continue
         full_name = item.get("full_name")
@@ -311,11 +342,13 @@ async def verify_repo_for_installation(
             isinstance(full_name, str)
             and full_name.casefold() == repo_full_name.casefold()
         ):
+            if not can_write(item):
+                raise WriteAccessError()
             return VerifiedRepoInstallation(
-                installation_id=verified.installation.installation_id,
-                app_id=verified.installation.app_id,
+                installation_id=installation.installation_id,
+                app_id=installation.app_id,
                 repo_id=repo_id,
                 repo_full_name=full_name,
-                account_login=verified.installation.account_login,
+                account_login=installation.account_login,
             )
     raise InstallVerificationError("repository not visible to this installation")

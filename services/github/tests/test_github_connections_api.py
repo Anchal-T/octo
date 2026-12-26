@@ -56,6 +56,10 @@ CLERK_PRIVATE_PEM, CLERK_JWK = _key_pair()
 OTHER_PRIVATE_PEM, _ = _key_pair()
 
 
+WRITE = {"admin": False, "push": True, "pull": True}
+READ_ONLY = {"admin": False, "push": False, "pull": True}
+
+
 class FakeGithubConnections:
     def __init__(self):
         self.installations = [
@@ -66,7 +70,7 @@ class FakeGithubConnections:
             }
         ]
         self.repositories = {
-            9001: [{"id": 12345, "full_name": "Anchal-T/sqlparse"}],
+            9001: [{"id": 12345, "full_name": "Anchal-T/sqlparse", "permissions": WRITE}],
         }
         self.oauth_requests = 0
 
@@ -287,8 +291,8 @@ async def test_installation_not_visible_to_user_is_403_and_not_recorded(tmp_path
 @pytest.mark.parametrize(
     "repositories",
     [
-        [{"id": 999, "full_name": "Anchal-T/sqlparse"}],
-        [{"id": 12345, "full_name": "Anchal-T/other"}],
+        [{"id": 999, "full_name": "Anchal-T/sqlparse", "permissions": WRITE}],
+        [{"id": 12345, "full_name": "Anchal-T/other", "permissions": WRITE}],
     ],
 )
 async def test_repo_not_in_installation_is_403_and_not_recorded(tmp_path, repositories):
@@ -350,8 +354,8 @@ async def test_connect_read_and_delete_connection(tmp_path):
 async def test_reconnecting_replaces_repo_for_same_user(tmp_path):
     fake = FakeGithubConnections()
     fake.repositories[9001] = [
-        {"id": 12345, "full_name": "Anchal-T/sqlparse"},
-        {"id": 67890, "full_name": "Anchal-T/octo"},
+        {"id": 12345, "full_name": "Anchal-T/sqlparse", "permissions": WRITE},
+        {"id": 67890, "full_name": "Anchal-T/octo", "permissions": WRITE},
     ]
     runtime = make_runtime(tmp_path, fake)
 
@@ -415,8 +419,8 @@ async def test_user_cannot_read_or_delete_another_users_connection(tmp_path):
 async def test_oauth_code_and_client_secret_never_leak(tmp_path, caplog):
     fake = FakeGithubConnections()
     fake.repositories[9001] = [
-        {"id": 12345, "full_name": "Anchal-T/sqlparse"},
-        {"id": 54321, "full_name": "andialbrecht/sqlparse"},
+        {"id": 12345, "full_name": "Anchal-T/sqlparse", "permissions": WRITE},
+        {"id": 54321, "full_name": "andialbrecht/sqlparse", "permissions": WRITE},
     ]
     runtime = make_runtime(tmp_path, fake)
 
@@ -498,8 +502,8 @@ async def test_missing_github_client_settings_return_503(tmp_path, overrides):
 async def test_forbidden_upstream_repo_returns_422(tmp_path, repo_full_name):
     fake = FakeGithubConnections()
     fake.repositories[9001] = [
-        {"id": 54321, "full_name": repo_full_name},
-        {"id": 54322, "full_name": repo_full_name.upper()},
+        {"id": 54321, "full_name": repo_full_name, "permissions": WRITE},
+        {"id": 54322, "full_name": repo_full_name.upper(), "permissions": WRITE},
     ]
     runtime = make_runtime(tmp_path, fake)
 
@@ -577,8 +581,8 @@ async def test_connect_without_repo_fields_rejects_zero_visible_repos(tmp_path):
 async def test_connect_without_repo_fields_rejects_multiple_visible_repos(tmp_path):
     fake = FakeGithubConnections()
     fake.repositories[9001] = [
-        {"id": 12345, "full_name": "Anchal-T/sqlparse"},
-        {"id": 67890, "full_name": "Anchal-T/octo"},
+        {"id": 12345, "full_name": "Anchal-T/sqlparse", "permissions": WRITE},
+        {"id": 67890, "full_name": "Anchal-T/octo", "permissions": WRITE},
     ]
     runtime = make_runtime(tmp_path, fake)
 
@@ -755,8 +759,8 @@ async def test_code_only_connect_rejects_no_installations(tmp_path):
 async def test_code_only_connect_rejects_two_repos_in_one_installation(tmp_path):
     fake = FakeGithubConnections()
     fake.repositories[9001] = [
-        {"id": 12345, "full_name": "Anchal-T/sqlparse"},
-        {"id": 67890, "full_name": "Anchal-T/octo"},
+        {"id": 12345, "full_name": "Anchal-T/sqlparse", "permissions": WRITE},
+        {"id": 67890, "full_name": "Anchal-T/octo", "permissions": WRITE},
     ]
     runtime = make_runtime(tmp_path, fake)
 
@@ -784,7 +788,7 @@ async def test_code_only_connect_rejects_two_installations_each_with_one_repo(tm
         {"id": 9001, "app_id": OCTO_APP_ID, "account": {"login": "Anchal-T"}},
         {"id": 9002, "app_id": OCTO_APP_ID, "account": {"login": "Other-Org"}},
     ]
-    fake.repositories[9002] = [{"id": 67890, "full_name": "Other-Org/octo"}]
+    fake.repositories[9002] = [{"id": 67890, "full_name": "Other-Org/octo", "permissions": WRITE}]
     runtime = make_runtime(tmp_path, fake)
 
     async with serving(runtime, clerk_verifier=_fixed_verifier("user_1")) as client:
@@ -931,3 +935,55 @@ async def test_code_only_connect_never_leaks_code_or_client_secret(tmp_path, cap
         assert CLIENT_SECRET not in response.text
     assert CODE not in caplog.text
     assert CLIENT_SECRET not in caplog.text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("permissions", [READ_ONLY, None, {"push": "yes"}])
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"installation_id": 9001},
+        {
+            "installation_id": 9001,
+            "repo_id": 12345,
+            "repo_full_name": "Anchal-T/sqlparse",
+        },
+    ],
+)
+async def test_someone_who_can_only_read_a_repo_cannot_connect_it(
+    tmp_path, fields, permissions
+):
+    fake = FakeGithubConnections()
+    fake.repositories[9001][0]["permissions"] = permissions
+    runtime = make_runtime(tmp_path, fake)
+
+    async with serving(runtime, clerk_verifier=_fixed_verifier("user_1")) as client:
+        response = await client.post(
+            "/v1/connections",
+            json={"code": CODE, **fields},
+            headers={"Authorization": "Bearer session"},
+        )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "you need write access to that repository"
+    assert _count_connections(runtime) == 0
+
+
+@pytest.mark.anyio
+async def test_repos_a_person_can_only_read_do_not_get_in_the_way(tmp_path):
+    fake = FakeGithubConnections()
+    fake.repositories[9001].append(
+        {"id": 777, "full_name": "Other/read-only", "permissions": READ_ONLY}
+    )
+    runtime = make_runtime(tmp_path, fake)
+
+    async with serving(runtime, clerk_verifier=_fixed_verifier("user_1")) as client:
+        response = await client.post(
+            "/v1/connections",
+            json={"code": CODE},
+            headers={"Authorization": "Bearer session"},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["repo_full_name"] == "Anchal-T/sqlparse"
