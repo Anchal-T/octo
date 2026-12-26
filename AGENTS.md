@@ -182,8 +182,9 @@ Some notes predate these. These win:
 - **Neon AI Gateway (2026-12-23):** Anchal approved using paid Neon AI Gateway
   credits through an external `neon` pool (example:
   `deploy/model-pools.neon.example.toml`; key in `NEON_AI_GATEWAY_TOKEN`). Roles
-  pin free-priced (cost 0) models only: `deepseek-v4-1-flash-1214-fast` for all four
-  roles, on Railway and locally (checked 2026-12-26; `-1017` is no longer free), with `gemini-helium` allowlisted as a config switch. Neon can price a
+  pin free-priced (cost 0) models only: `claude-opus-5-6` for all four roles on Railway
+  (Anchal, 2026-12-26; price 0 checked that day), with `deepseek-v4-1-flash-1214-fast` allowlisted
+  as the config switch back. Neon can price a
   free model later and then draws down credits, so check
   https://neon.com/models.json before eval runs and keep the pool's `tpd` cap.
   `MODELS_ALLOWED_HOSTS` (deprecated alias `MODELS_FREE_HOSTS`; set only one)

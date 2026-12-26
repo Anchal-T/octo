@@ -7,18 +7,22 @@
 [pools.neon]
 base_url = "https://<branch-id>-api.ai.<cell>.<region>.aws.neon.tech/v1"
 key_env = "NEON_AI_GATEWAY_TOKEN"
-allowed_models = ["deepseek-v4-1-flash-1214-fast", "gemini-helium"]
+allowed_models = ["claude-opus-5-6", "deepseek-v4-1-flash-1214-fast", "gemini-helium"]
 adapter = "neon"
 
 # The name Neon puts on this model's answers. octo refuses an answer from any
 # other name, so a model that is missing here fails with `model_mismatch`.
 [pools.neon.reported_as]
+"claude-opus-5-6" = "system.ai.claude-opus-5-6"
 "deepseek-v4-1-flash-1214-fast" = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
 
 # Our own daily token window (UTC) so a silent repricing can't run away.
 [pools.neon.limits]
 tpd = 2000000
+# Neon allows an unverified account 200,000 a minute per model.
+tpm = 150000
 
-# gemini-helium rejects temperature with HTTP 400.
+# These models reject these sampling settings with HTTP 400.
 [pools.neon.omit_sampling]
+"claude-opus-5-6" = ["temperature", "top_p"]
 "gemini-helium" = ["temperature"]
