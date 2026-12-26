@@ -43,6 +43,53 @@ def _png() -> bytes:
 
 PNG = _png()
 
+# Runs before the page's own scripts. A control is idle when it is made to be pressed
+# but neither the browser nor any script reacts to it. When in doubt it says no, for
+# example if the app listens for every click on the whole document.
+WATCH = r"""(() => {
+  const kinds = ['click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'touchstart', 'touchend'];
+  const listening = new WeakSet();
+  const add = EventTarget.prototype.addEventListener;
+  EventTarget.prototype.addEventListener = function (type, listener, options) {
+    // The browser driver listens on the window too, and that says nothing about the app.
+    const own = () => (this || window) === window && new Error().stack.includes('InjectedScript');
+    if (listener && kinds.includes(type) && !own()) listening.add(this || window);
+    return add.call(this, type, listener, options);
+  };
+  const reactHandler = /^on(Click|Mouse(Down|Up)|Pointer(Down|Up)|Touch(Start|End))(Capture)?$/;
+  const reacts = (node) => {
+    const own = kinds.some((kind) => node['on' + kind]) || listening.has(node);
+    if (node === window) return own;
+    const keys = Object.keys(node);
+    const props = node[keys.find((key) => /^__react(Props|EventHandlers)\$/.test(key))];
+    if (props && Object.keys(props).some((key) => reactHandler.test(key) && props[key])) return true;
+    // React listens for everything on its root, where it also sets an empty onclick,
+    // and then looks at the props above.
+    const root = keys.some((key) => key.startsWith('__reactContainer$') || (node !== document && key.startsWith('_reactListening')));
+    return !root && own;
+  };
+  window.__octoIdle = (e) => {
+    const input = e.tagName === 'INPUT' && ['button', 'submit'].includes(e.type);
+    if (e.disabled || e.tagName.includes('-') || e.getAttribute('aria-disabled') === 'true') return false;
+    if (e.tagName === 'A') {
+      const href = (e.getAttribute('href') || '').trim();
+      if (href && href !== '#' && !/^javascript:\s*(void\b[^;]*)?;?$/i.test(href)) return false;
+    } else if (e.tagName !== 'BUTTON' && !input && e.getAttribute('role') !== 'button') return false;
+    if (e.form && ['submit', 'reset'].includes(e.type)) return false;
+    if (['popovertarget', 'commandfor'].some((name) => e.hasAttribute(name))) return false;
+    if (e.closest('label,summary') || (e.parentElement && e.parentElement.closest('a[href]'))) return false;
+    if ([...e.querySelectorAll('*')].some(reacts)) return false;
+    for (let node = e; node; node = node.parentNode) if (node.shadowRoot || reacts(node)) return false;
+    return !reacts(window);
+  };
+  window.__octoChanges = () => {
+    const seen = {count: 0};
+    new MutationObserver((list) => { seen.count += list.length; })
+      .observe(document, {childList: true, characterData: true, subtree: true});
+    return seen;
+  };
+})()"""
+
 # Lists what a person can act on. Elements stay in window.__octo so a selector
 # can be checked against the exact element it was made for.
 COLLECT = """(max) => {
@@ -92,6 +139,7 @@ COLLECT = """(max) => {
       testid: e.getAttribute('data-testid') || '',
       value: button || type === 'file' || secret ? '' : clean(typeof e.value === 'string' && tag !== 'LI' ? e.value : ''),
       checked: type === 'checkbox' || type === 'radio' ? e.checked : e.getAttribute('aria-checked') === 'true',
+      idle: !!window.__octoIdle && window.__octoIdle(e),
       disabled: !!e.disabled || e.getAttribute('aria-disabled') === 'true',
       options: tag === 'SELECT' ? [...e.options].slice(0, 12).map((o) => clean(o.label || o.value)) : [],
       href: tag === 'A' ? e.getAttribute('href') : '', path: path(e),
@@ -218,6 +266,7 @@ class Driver:
             locale="en-US", timezone_id="UTC", viewport={"width": 1280, "height": 800}
         )
         self.context.set_default_timeout(ACTION_TIMEOUT_MS)
+        self.context.add_init_script(WATCH)
         self.context.route("**/*", self._route)
         self.context.on("response", self._on_response)
         self.context.on("page", self._watch)
@@ -281,6 +330,7 @@ class Driver:
         self.events = []
         action = step["action"]
         at = self._point(step)
+        before = self._before_idle_click(step) if action == "click" else None
         try:
             self._perform(action, step)
         except Exception as error:  # noqa: BLE001 - reported to the caller
@@ -288,7 +338,55 @@ class Driver:
             message = str(error).split("Call log:")[0].strip()[:300]
             return {"done": False, "error": message, **self.look()}
         self._settle()
+        nothing = self._nothing_happened(step, before) if before else False
+        if nothing is None:
+            nothing = self._still_nothing(step)
+        if nothing:
+            self.events.insert(0, {"kind": "idle_control", "name": str(step.get("name") or "a button")[:80]})
         return {"done": True, "at": at, **self.look()}
+
+    def _before_idle_click(self, step: dict) -> dict | None:
+        """If nothing seems connected to this control, remember how the page is now."""
+        try:
+            target = self.page.locator(step["selector"]).first
+            if not target.evaluate("(e) => !!window.__octoIdle && window.__octoIdle(e)", timeout=ACTION_TIMEOUT_MS):
+                return None
+            self.page.evaluate("() => { window.__octoSeen = window.__octoChanges(); }")
+            self.page.wait_for_timeout(400)
+            # A page that changes by itself, like a clock, says nothing about the click.
+            moving = self.page.evaluate("() => { const n = window.__octoSeen.count; window.__octoSeen.count = 0; return n > 0; }")
+            return {"page": self.page, "url": self.page.url.rstrip("#"), "moving": moving}
+        except Exception:  # noqa: BLE001 - the click itself reports what is wrong
+            return None
+
+    def _still_nothing(self, step: dict) -> bool:
+        """Nothing is connected, yet the page changed. An earlier step may have caused that late, so click again."""
+        before = self._before_idle_click(step)
+        if not before:
+            return False
+        try:
+            self._perform("click", step)
+        except Exception:  # noqa: BLE001 - it can't be used any more, so the click did something
+            return False
+        self._settle()
+        return bool(self._nothing_happened(step, before))
+
+    def _nothing_happened(self, step: dict, before: dict) -> bool | None:
+        """None: the page changed, but nothing says that this click did it."""
+        self.page.wait_for_timeout(1200)
+        try:
+            if self.page is not before["page"] or self.page.url.rstrip("#") != before["url"]:
+                return False
+            if any(event["kind"] == "dialog" for event in self.events):
+                return False
+            # A script that was still loading may have connected it by now.
+            if not self.page.locator(step["selector"]).first.evaluate("(e) => window.__octoIdle(e)", timeout=1000):
+                return False
+            if not before["moving"] and self.page.evaluate("() => window.__octoSeen.count > 0"):
+                return None
+            return True
+        except Exception:  # noqa: BLE001 - the page went somewhere else
+            return False
 
     def _point(self, step: dict) -> list[float] | None:
         """Where on the screen the thing to use is now, from 0 to 1. Only for showing it."""
@@ -314,7 +412,7 @@ class Driver:
         elif action == "wait":
             self.page.wait_for_timeout(2000)
         else:
-            target = self.page.locator(step["selector"]).first
+            target = self.page.locator(self._current(step["selector"])).first
             if action == "click":
                 target.click()
             elif action == "fill":
@@ -336,6 +434,14 @@ class Driver:
                 )
             else:
                 raise ValueError(f"unknown action {action}")
+
+    def _current(self, selector: str) -> str:
+        """A fix may turn a button into a link. For a person it is still the same control."""
+        for old, new in (("role=button[", "role=link["), ("role=link[", "role=button[")):
+            other = new + selector.removeprefix(old)
+            if selector.startswith(old) and not self.page.locator(selector).count() and self.page.locator(other).count() == 1:
+                return other
+        return selector
 
     def _selector(self, index: int, item: dict) -> str:
         """The most readable selector that still finds exactly this element."""
@@ -362,6 +468,13 @@ class Driver:
                 continue
         return item["path"]
 
+    def _address(self) -> str:
+        """What follows the origin. Many apps keep their pages behind the “#”."""
+        current = urlparse(self.page.url)
+        return current.path + "".join(
+            mark + part for mark, part in (("?", current.query), ("#", current.fragment)) if part
+        )
+
     def look(self) -> dict:
         page = None
         for _ in range(3):
@@ -380,15 +493,14 @@ class Driver:
                     "selector": self._selector(index, item),
                     **{
                         key: item[key]
-                        for key in ("role", "name", "type", "value", "checked", "disabled", "options", "href")
+                        for key in ("role", "name", "type", "value", "checked", "disabled", "options", "href", "idle")
                         if item[key]
                     },
                 }
             )
         text = " \n".join(line.strip() for line in page["text"].splitlines() if line.strip())
-        current = urlparse(self.page.url)
         return {
-            "path": current.path + (f"?{current.query}" if current.query else ""),
+            "path": self._address(),
             "title": page["title"][:120],
             "text": text[:MAX_TEXT],
             "text_cut": len(text) > MAX_TEXT,
@@ -436,8 +548,7 @@ class Driver:
                 )
                 holds = (value in " ".join(body.split()).casefold()) != absent
             elif kind == "url":
-                current = urlparse(self.page.url)
-                holds = value in f"{current.path}?{current.query}".casefold()
+                holds = value in self._address().casefold()
             else:
                 raise ValueError(f"unknown check {kind}")
             if holds or time.monotonic() > deadline:

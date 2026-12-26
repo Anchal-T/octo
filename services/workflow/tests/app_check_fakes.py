@@ -64,11 +64,14 @@ class FakeApp:
     keep:   an added note is still there after a reload
     crash:  adding a note answers 500
     flaky:  the note is lost, except on the fifth start
+    dead:   it also has a “send” button that nothing is connected to
+    devonly: adding a note works, but not once the app is built for production
     """
 
     starts = 0
 
-    def __init__(self, tree, name):
+    def __init__(self, tree, name, recipe=None):
+        self.built = recipe is not None
         self.tree = tree
         self.origin = "http://localhost:8000"
         self.recipe = type("Recipe", (), {"kind": "static", "flows": (), "notes": ""})()
@@ -87,12 +90,14 @@ class FakeApp:
         events = []
         if step["action"] == "fill":
             self.typed = step["value"]
+        elif step["name"] == "send" if step["action"] == "click" else False:
+            events = [] if "wired" in self.words else [{"kind": "idle_control", "name": "send"}]
         elif step["action"] == "click":
             if "crash" in self.words:
                 events = [{"kind": "http", "status": 500, "method": "POST", "path": "/notes", "document": True}]
             else:
                 self.shown.append(self.typed)
-                if "keep" in self.words or ("flaky" in self.words and self.start == 5):
+                if "keep" in self.words or ("devonly" in self.words and not self.built) or ("flaky" in self.words and self.start == 5):
                     self.saved.append(self.typed)
         elif step["action"] in {"reload", "goto"}:
             self.shown = list(self.saved)
@@ -102,6 +107,8 @@ class FakeApp:
             "elements": [
                 {"ref": 1, "role": "textbox", "name": "note", "selector": "[id=note]"},
                 {"ref": 2, "role": "button", "name": "add", "selector": "[id=add]"},
+                *([{"ref": 3, "role": "button", "name": "send", "selector": "[id=send]", "idle": "wired" not in self.words}]
+                  if "dead" in self.words else []),
             ],
         }
 
@@ -117,3 +124,9 @@ class FakeApp:
 
     def close(self):
         pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()

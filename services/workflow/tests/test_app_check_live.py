@@ -13,6 +13,7 @@ from restate import app as restate_app
 from restate import create_test_harness
 
 from services.workflow.app import app_check_run, issue_run_v2
+from services.workflow.app.appcheck.bench import event_problem
 from services.workflow.app.appcheck.launch import TOOLS_IMAGE, AppProcess
 from services.workflow.app.appcheck.local import check_folder
 from services.workflow.app.appcheck.run import Limits
@@ -131,6 +132,25 @@ def test_other_kinds_of_app(tmp_path, name, answers, actual):
     result = asyncio.run(check_folder(folder, model=Answers(answers), flows=[], out=tmp_path / "out", limits=Limits(goals=1)))
     assert [finding.actual for finding in result.findings] == [actual]
     assert leftovers(result.run_id) == []
+
+
+def test_only_controls_that_nothing_reacts_to_are_called_dead(tmp_path):
+    with AppProcess(as_repo("shop", tmp_path / "shop"), "octo-test-shop") as app:
+        app.reset()
+        page = app.step({"action": "goto", "path": "/"})
+        idle = [item for item in page["elements"] if item.get("idle")]
+        assert [item["name"] for item in idle] == ["Add to cart", "Our story", "Chat", "Late", "Pay"]
+        dead = []
+        for item in idle:
+            after = app.step({"action": "click", "selector": item["selector"], "name": item["name"]})
+            dead += [event["name"] for event in after["events"] if event["kind"] == "idle_control"]
+        assert dead == ["Add to cart", "Our story", "Chat", "Pay"]
+        app.step({"action": "click", "selector": 'role=button[name="Refresh"s]', "name": "Refresh"})
+        after = app.step({"action": "click", "selector": idle[0]["selector"], "name": "Add to cart"})
+        assert "0" not in after["text"].split("About us")[1] and event_problem("no_idle_control", after)
+        # “About” is a link, but it was a button when octo wrote its steps down.
+        assert app.step({"action": "click", "selector": 'role=button[name="About"s]', "name": "About"})["done"]
+        assert app.check({"kind": "url", "value": "#about"})
 
 
 def test_a_running_app_reaches_nothing_outside(tmp_path):

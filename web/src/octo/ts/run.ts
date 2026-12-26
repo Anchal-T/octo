@@ -5,7 +5,7 @@ import {
 import { loadClerk, ROUTES, type Clerk } from './clerk';
 import { duration, el, say } from './dom';
 import { Player } from './run-player';
-import { facts, findingBlock, goalRows, Journal, letGo, STAGE_TITLES, Timeline } from './run-records';
+import { facts, findingBlock, goalRows, Journal, letGo, questionBlock, STAGE_TITLES, Timeline } from './run-records';
 
 const POLL_MS = 2500;
 const MISSES_ALLOWED = 20; // octo's backend may restart during a check
@@ -191,6 +191,9 @@ class RunPage {
       say(this.part('findings-title'), real.length === 1 ? 'What broke' : `What broke, ${real.length} things`);
       this.part('findings').replaceChildren(...real.map((item) => findingBlock(item, this.activity, picture)));
     }
+    const questions = result?.findings.filter((item) => item.status === 'unfinished') ?? [];
+    this.part('questions-section').hidden = !questions.length;
+    this.part('questions').replaceChildren(...questions.map(questionBlock));
     const goals = goalRows(this.activity, result, (goal) => this.player.playGoal(goal));
     const dropped = letGo(result);
     this.part('goals-section').hidden = !goals.length;

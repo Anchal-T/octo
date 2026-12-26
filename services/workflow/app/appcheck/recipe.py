@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from base64 import b64encode
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -46,6 +47,70 @@ class Recipe:
     env: dict[str, str] = field(default_factory=dict)
     flows: tuple[str, ...] = ()
     notes: str = ""
+
+
+# Serves a built single-page app the way a static host does: files, and the front page
+# for any other address. Nothing here answers a form or an API call.
+_STATIC_SERVER = """
+const fs = require('fs'), http = require('http'), path = require('path');
+const root = ['dist', 'build', 'out'].flatMap((name) => [name, ...(fs.existsSync(name) ? fs.readdirSync(name, {recursive: true}).map((sub) => path.join(name, sub)) : [])])
+  .find((name) => fs.existsSync(path.join(name, 'index.html')));
+if (process.argv[2] === 'find') process.exit(root ? 0 : 1);
+const types = {'.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.wasm': 'application/wasm'};
+http.createServer((request, response) => {
+  if (!['GET', 'HEAD'].includes(request.method)) { response.writeHead(405); response.end(); return; }
+  const wanted = path.join(root, path.normalize('/' + decodeURIComponent(request.url.split('?')[0])));
+  const file = [wanted, path.join(wanted, 'index.html')].find((name) => fs.existsSync(name) && fs.statSync(name).isFile());
+  if (!file && path.extname(wanted)) { response.writeHead(404); response.end(); return; }
+  const served = file || path.join(root, 'index.html');
+  response.writeHead(200, {'Content-Type': types[path.extname(served)] || 'application/octet-stream'});
+  fs.createReadStream(served).pipe(response);
+}).listen(Number(process.argv[2]), '0.0.0.0');
+"""
+# Dev servers that only serve a page. If the script also starts a backend, the built
+# page alone would not be the whole app.
+_PAGE_ONLY = re.compile(
+    r"(?:npx\s+)?(?:vite(?:\s+(?:dev|serve))?|react-scripts start|vue-cli-service serve|ng serve|astro dev"
+    r"|parcel(?:\s+serve)?|webpack(?:-dev-server|\s+serve))(?:\s+[^&|;]*)?"
+)
+
+
+def production_recipe(tree: Path) -> Recipe | None:
+    """The same app as its visitors get it, when `find_recipe` runs its dev server."""
+    recipe = find_recipe(tree)
+    config = _read_config(tree)
+    if recipe.kind != "node" or "start" in config:
+        return None
+    base = tree / recipe.root
+    scripts = _package(base).get("scripts")
+    if not isinstance(scripts, dict) or "build" not in scripts:
+        return None
+    # Hosts give these to the build. They are the repo's own example values.
+    settings = "".join(
+        f"ENV {key}={json.dumps(value).replace('$', chr(92) + '$')}\n" for key, value in recipe.env.items()
+    )
+    proxied = "proxy" in _package(base) or any(
+        "proxy" in path.read_text(encoding="utf-8", errors="replace") for path in base.glob("*.config.*") if path.is_file()
+    )
+    if _PAGE_ONLY.fullmatch(str(scripts.get("dev", scripts.get("start", ""))).strip()):
+        if proxied:
+            return None
+        text = _node_dockerfile(base, {**config, "start": "true", "build": config.get("build") or _script(base, "build")})
+        port = recipe.ports[0] if recipe.ports else 8000
+        server = b64encode(_STATIC_SERVER.encode()).decode()
+        text = text.rsplit("CMD ", 1)[0] + (
+            f"RUN echo {server} | base64 -d > /octo-serve.cjs && node /octo-serve.cjs find\n"
+            + _command(f"node /octo-serve.cjs {port}")
+        )
+        ports: tuple[int, ...] = (port,)
+    elif "dev" in scripts and "start" in scripts:
+        text = _node_dockerfile(
+            base, {**config, "start": _script(base, "start"), "build": config.get("build") or _script(base, "build")}
+        )
+        ports = recipe.ports
+    else:
+        return None
+    return replace(recipe, generated=text.replace("COPY . .\n", f"{settings}COPY . .\n", 1), ports=ports)
 
 
 def find_recipe(tree: Path) -> Recipe:
@@ -190,15 +255,24 @@ def _package(base: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _node_dockerfile(base: Path, config: dict[str, Any]) -> str:
-    package = _package(base)
-    scripts = package.get("scripts") if isinstance(package.get("scripts"), dict) else {}
+def _node_tool(base: Path) -> tuple[str, str]:
+    """The package manager the repo uses, and its lock file."""
     lock = next(
         (name for name in ("pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "package-lock.json")
          if (base / name).is_file()),
         "",
     )
-    tool = {"pnpm-lock.yaml": "pnpm", "yarn.lock": "yarn", "bun.lock": "bun", "bun.lockb": "bun"}.get(lock, "npm")
+    return {"pnpm-lock.yaml": "pnpm", "yarn.lock": "yarn", "bun.lock": "bun", "bun.lockb": "bun"}.get(lock, "npm"), lock
+
+
+def _script(base: Path, name: str) -> str:
+    return f"{_node_tool(base)[0]} run {name}"
+
+
+def _node_dockerfile(base: Path, config: dict[str, Any]) -> str:
+    package = _package(base)
+    scripts = package.get("scripts") if isinstance(package.get("scripts"), dict) else {}
+    tool, lock = _node_tool(base)
     install = config.get("install") or {
         "pnpm": "pnpm install --frozen-lockfile",
         "yarn": "yarn install --immutable || yarn install --frozen-lockfile",

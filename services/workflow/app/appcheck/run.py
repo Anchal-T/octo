@@ -10,23 +10,25 @@ from agentteam_contracts import AppCheckResult, AppFinding
 
 from ..roles import StepJournal
 from ..sandbox import Sandbox
-from .bench import EVENT_CHECKS, REPLAYS, AppBench, describe_check, describe_step
+from .bench import EVENT_CHECKS, IDLE, REPLAYS, AppBench, describe_check, describe_step
 from .explore import (
     FOUND_LIMIT,
     Cap,
     Controls,
     ModelStopped,
+    control_names,
     judge,
     plan_goals,
+    press_idle,
     record,
     survey_findings,
     try_goal,
 )
-from .repair import Fix, repair
+from .repair import Fix, Unfinished, repair
 from .story import Story
 
 # Order of repair: crashes and lost data matter more than a missing picture.
-_ORDER = {"no_server_error": 0, "text": 1, "no_text": 1, "url": 1, "no_missing_page": 2, "no_script_error": 3, "no_broken_image": 4}
+_ORDER = {"no_server_error": 0, "text": 1, "no_text": 1, "url": 1, IDLE: 2, "no_missing_page": 3, "no_script_error": 4, "no_broken_image": 5}
 
 FindOffer = Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]]
 OpenPr = Callable[[dict[str, Any], Fix, str], Awaitable[dict[str, Any]]]
@@ -104,6 +106,8 @@ async def run_app_check(
         )
         found = survey_findings(survey)
         controls = Controls()
+        for page in survey["pages"]:
+            controls.note_idle(page["steps"], page["idle"])
 
         async def pursue(goal: str) -> None:
             goals.append(goal)
@@ -114,7 +118,7 @@ async def run_app_check(
             try:
                 broken, worked = await try_goal(
                     journal, bench, run_id, number - 1, goal, turns=limits.turns, cap=limits.reproducer_cap,
-                    controls=controls, story=story,
+                    controls=controls, story=story, known=list(dict.fromkeys(item["title"] for item in found)),
                 )
             finally:
                 for finding in broken:
@@ -128,9 +132,11 @@ async def run_app_check(
         try:
             for goal in planned:
                 await pursue(goal)
+            found.extend(await press_idle(journal, bench, controls, "planned"))
             leftover = controls.leftover_goal()
             if leftover:
                 await pursue(leftover)
+                found.extend(await press_idle(journal, bench, controls, "leftover"))
         except ModelStopped as stopped:
             # A bug that was already found is still worth confirming and fixing.
             if stopped.outcome.outcome != "failed" or not found:
@@ -139,7 +145,7 @@ async def run_app_check(
         await enter("confirming")
         found = list({item["id"]: item for item in reversed(found)}.values())
         found.sort(key=lambda item: (_ORDER[item["checks"][0]["kind"]], item["id"]))
-        confirmed: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        confirmed: list[tuple[dict[str, Any], dict[str, Any], str]] = []
         for finding in found[:FOUND_LIMIT]:
             proof = await journal.run_step(
                 f"confirm:{finding['id']}", bench.confirm, steps=finding["steps"], checks=finding["checks"]
@@ -152,14 +158,19 @@ async def run_app_check(
                 "repeated", f"tried it {REPLAYS} more times on a fresh copy, same result",
                 finding_id=finding["id"], photo=bench.picture,
             )
-            real, reason = await judge(journal, run_id, finding, proof, cap=limits.tester_cap)
-            await story.add("decided", reason, finding_id=finding["id"], outcome="bug" if real else "not_a_bug")
+            source = await journal.run_step(f"source:{finding['id']}", bench.mentions, names=control_names(finding))
+            verdict, reason, question = await judge(
+                journal, run_id, finding, proof, source=source["text"], notes=app["notes"], cap=limits.tester_cap
+            )
+            await story.add("decided", question or reason, finding_id=finding["id"], outcome=verdict)
             await record(
                 journal, run_id, f"finding:{finding['id']}", "app_finding",
-                {"finding": finding, "error": proof["error"], "is_bug": real, "reason": reason},
+                {"finding": finding, "error": proof["error"], "is_bug": verdict == "bug", "verdict": verdict, "reason": reason},
             )
-            if real:
-                confirmed.append((finding, proof))
+            if verdict == "bug":
+                confirmed.append((finding, proof, reason))
+            elif verdict == "unfinished":
+                findings.append(_public(finding, "unfinished", reason=reason, question=question))
             else:
                 findings.append(_public(finding, "not_a_bug", reason=reason))
         # A flow only guards a fix if it works from an empty app every time.
@@ -171,7 +182,8 @@ async def run_app_check(
 
         await enter("fixing")
         tried = 0
-        for finding, proof in confirmed:
+        offered: list[tuple[str, str]] = []
+        for finding, proof, ruling in confirmed:
             # Its owner may be working on that PR, or may have said no by closing it.
             offer = await find_offer(finding) if find_offer else None
             if offer:
@@ -186,12 +198,31 @@ async def run_app_check(
                 journal=journal, bench=bench, sandbox=sandbox, run_id=run_id, repo=repo, app=app,
                 finding=finding, proof=proof, healthy=guards, turns=limits.fix_turns,
                 fixer_cap=limits.fixer_cap, tester_cap=limits.tester_cap, cmd_timeout_s=limits.cmd_timeout_s,
-                pictures=story.told,
+                pictures=story.told, ruling=ruling,
+                waiting=[item.title for item in findings if item.status == "unfinished"],
             )
             if isinstance(fix, str):
                 findings.append(_public(finding, "confirmed", reason=fix))
                 continue
+            if isinstance(fix, Unfinished):
+                await story.add("decided", fix.question, finding_id=finding["id"], outcome="unfinished")
+                findings.append(_public(finding, "unfinished", reason=fix.reason, question=fix.question))
+                continue
             await story.add("fixed", fix.summary, finding_id=finding["id"], picture=fix.picture, detail=fix.patch)
+            # Two offers from one check must not get in each other's way.
+            fits = {"ok": True}
+            if offered:
+                fits = await journal.run_step(
+                    f"merges:{finding['id']}", bench.merges, patch=fix.patch, others=[patch for _, patch in offered]
+                )
+            if not fits["ok"]:
+                findings.append(_public(
+                    finding, "confirmed", patch=fix.patch[:200_000],
+                    reason=f"octo has a fix, but it changes the same lines as the one for “{offered[0][0]}”. "
+                    "Merge that one, then check again",
+                ))
+                continue
+            offered.append((finding["title"], fix.patch))
             opened = await open_pr(finding, fix, pr_body(run_id, finding, proof, fix, guards))
             findings.append(_public(finding, "fixed", **{"reason": fix.summary, "patch": fix.patch[:200_000], **opened}))
     except ModelStopped as stopped:
@@ -223,6 +254,7 @@ def pr_body(run_id: str, finding: dict[str, Any], proof: dict[str, Any], fix: Fi
         "**Proof**\n\n"
         f"- Before: failed {REPLAYS} out of {REPLAYS} times, each on a fresh copy of the app ({plain(proof['error'])})\n"
         f"- After: the same steps work, and {plain(checks)}\n{kept}{how}"
-        "- octo did not run this project's own tests\n\n"
+        + ("- The production build was tried too, not only the development server\n" if fix.built else "")
+        + "- octo did not run this project's own tests\n\n"
         f"Nothing changes until you merge this. Run `{run_id}`."
     )

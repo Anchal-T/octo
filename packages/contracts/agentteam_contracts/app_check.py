@@ -30,8 +30,10 @@ class AppFinding(Contract):
     expected: str
     actual: str
     # fixed: a change was proven to work. confirmed: real, but not fixed yet.
-    status: Literal["fixed", "confirmed", "not_a_bug", "not_repeatable"]
+    # unfinished: it was never built, and only its owner can say what it should do.
+    status: Literal["fixed", "confirmed", "unfinished", "not_a_bug", "not_repeatable"]
     reason: str | None = None
+    question: str | None = None
     patch: str | None = None
     pr_number: int | None = None
     pr_url: str | None = None

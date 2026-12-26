@@ -1,0 +1,32 @@
+<!doctype html>
+<title>shop</title>
+<h1>Shop</h1>
+<button id="cart">Add to cart</button>
+<a href="#">Our story</a>
+<div role="button" tabindex="0" style="width:80px">Chat</div>
+<button id="count">Count</button>
+<div id="menu"><button>Menu</button></div>
+<button onclick="this.textContent = 'Opened'">Open</button>
+<a href="#about">About</a>
+<form action="/"><button>Search</button></form>
+<button id="refresh">Refresh</button>
+<button id="late">Late</button>
+<button disabled>Sold out</button>
+<div id="react"><button>Pay</button><button>Save</button></div>
+<p id="clock"></p>
+<p id="about">About us <span id="total">0</span></p>
+<script>
+  // What React leaves on its elements: every listener on the root, the real ones as props.
+  const root = document.getElementById('react'), [pay, save] = root.children;
+  root.__reactContainer$example = {};
+  root.onclick = () => {};
+  root.addEventListener('click', () => {});
+  pay.__reactProps$example = {children: 'Pay'};
+  save.__reactProps$example = {children: 'Save', onClick: () => {}};
+  const total = document.getElementById('total');
+  document.getElementById('count').addEventListener('click', () => { total.textContent = 1; });
+  document.getElementById('menu').addEventListener('click', () => { total.textContent = 2; });
+  // The page changes long after this click, while the next one is being watched.
+  document.getElementById('refresh').addEventListener('click', () => { setTimeout(() => { total.textContent = 3; }, 1600); });
+  setTimeout(() => document.getElementById('late').addEventListener('click', () => {}), 3500);
+</script>

@@ -9,17 +9,19 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import json
 import re
 import shutil
 import subprocess
 import threading
 from collections import deque
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 from .launch import AppProcess, AppStartError, BrowserError
-from .recipe import RecipeError
+from .recipe import RecipeError, production_recipe
 
 Trail = list[dict[str, Any]]
 SURVEY_PAGES = 12
@@ -47,10 +49,14 @@ def event_problem(kind: str, page: dict[str, Any]) -> str | None:
     if kind == "no_broken_image":
         found = page.get("broken_images", [])
         return f"the image “{found[0]}” does not load" if found else None
+    if kind == IDLE:
+        found = [e for e in events if e["kind"] == "idle_control"]
+        return f"nothing happens when “{found[0]['name']}” is clicked, because nothing is connected to it" if found else None
     raise ValueError(f"unknown event check {kind}")
 
 
-EVENT_CHECKS = ("no_server_error", "no_script_error", "no_missing_page", "no_broken_image")
+IDLE = "no_idle_control"
+EVENT_CHECKS = ("no_server_error", "no_script_error", "no_missing_page", "no_broken_image", IDLE)
 
 
 def git(tree: Path, *arguments: str, input_text: str | None = None) -> str:
@@ -113,6 +119,8 @@ class AppBench:
         self.launcher = launcher
         self._apps: dict[str, AppProcess] = {}
         self._trails: dict[str, Trail] = {}
+        self._copies: list[AppProcess] = []  # to prove a problem on several at once
+        self._built: dict[str, dict[str, Any]] = {}  # how the unchanged production build behaves
         self._lock = threading.RLock()
 
     # -- source ------------------------------------------------------------
@@ -173,7 +181,58 @@ class AppBench:
             files.append({"path": path, "content": content})
         return files
 
+    @_one_at_a_time
+    def mentions(self, names: list[str], limit: int = 1800) -> dict[str, str]:
+        """Where the source names these controls, with the lines around them."""
+        found = ""
+        for name in names:
+            try:
+                found += git(
+                    self.repo(), "grep", "-n", "-I", "-F", "-C", "7", "-e", name, "--", ".",
+                    ":!*lock*", ":!*.min.*", ":!*.map", ":!*.svg", ":!*.env*",
+                )[: limit // len(names)] + "\n"
+            except PatchError:
+                continue  # it is written nowhere, for example because it is data
+        return {"text": found.strip()}
+
+    @_one_at_a_time
+    def merges(self, patch: str, others: list[str]) -> dict[str, Any]:
+        """Can this change be merged after the others, each made from the same commit?"""
+        tree = self.workdir / "merge"
+        shutil.rmtree(tree, ignore_errors=True)
+        shutil.copytree(self.repo(), tree, symlinks=True)
+        try:
+            git(tree, "reset", "--quiet", "--hard")
+            start = git(tree, "rev-parse", "HEAD").strip()
+            for number, change in enumerate([*others, patch]):
+                git(tree, "checkout", "--quiet", "-B", f"change-{number}", start)
+                git(tree, "apply", "--index", "--whitespace=nowarn", "-", input_text=change)
+                git(tree, "commit", "--quiet", "--no-gpg-sign", "--message", "change")
+            for number in range(len(others)):
+                git(tree, "merge", "--quiet", "--no-gpg-sign", "--no-edit", f"change-{number}")
+            return {"ok": True}
+        except PatchError:
+            return {"ok": False}
+        finally:
+            shutil.rmtree(tree, ignore_errors=True)
+
     # -- using the app -----------------------------------------------------
+
+    @_one_at_a_time
+    def press(self, trail: Trail, steps: list[dict[str, Any]]) -> dict[str, Any]:
+        """Click each of these from the same place. Returns what does nothing."""
+        idle = []
+        done = list(trail)
+        for step in steps:
+            page = self.perform(done, step)
+            if "lost" in page:
+                break
+            problem = event_problem(IDLE, page) if page["done"] else None
+            if problem:
+                idle.append({"step": step, "actual": problem})
+            # A click that did nothing leaves the app as it was, so the next can follow it.
+            done = [*done, step] if problem else list(trail)
+        return {"idle": idle}
 
     @_one_at_a_time
     def survey(self) -> dict[str, Any]:
@@ -198,16 +257,20 @@ class AppBench:
                 {
                     "path": page["path"],
                     "title": page["title"],
+                    "steps": here,
+                    "idle": idle_controls(page),
                     "controls": [f"{item['role']} “{item.get('name', '')}”" for item in page["elements"]][:14],
                 }
             )
             for item in page["elements"]:
-                target = item.get("href", "").split("#")[0]
+                target = item.get("href", "")
+                if "#/" not in target:  # else it is a page of its own
+                    target = target.split("#")[0]
                 if not target or _LEAVE_ALONE.search(target) or _LEAVE_ALONE.search(item.get("name", "")):
                     continue
                 target = target.removeprefix(app.origin)
                 if not target.startswith("/") and "://" not in target and not target.startswith("//"):
-                    target = page["path"].split("?")[0].rsplit("/", 1)[0] + "/" + target
+                    target = re.split(r"[?#]", page["path"])[0].rsplit("/", 1)[0] + "/" + target
                 # One example of /recipes/1, /recipes/2… is enough.
                 shape = re.sub(r"\d+", "N", target)
                 if target.startswith("/") and not target.startswith("//") and shape not in seen:
@@ -266,36 +329,80 @@ class AppBench:
         itself could not be done, which proves nothing about the check.
         """
         try:
-            app = self._fresh(patch)
-            page: dict[str, Any] = {}
-            for index, step in enumerate(steps):
-                if step["action"] == "check":
-                    if not app.check(step["check"]):
-                        return {"stuck": index, "error": describe_failure(step["check"]), "text": page.get("text", "")[:700]}
-                    continue
-                page = app.step(step)
-                if not page["done"]:
-                    return {"stuck": index, "error": page["error"], "text": page["text"][:700]}
-            for index, check in enumerate(checks):
-                problem = event_problem(check["kind"], page) if check["kind"] in EVENT_CHECKS else None
-                if problem or (check["kind"] not in EVENT_CHECKS and not app.check(check)):
-                    return {
-                        "failed": index,
-                        "error": problem or describe_failure(check),
-                        "path": page.get("path", ""),
-                        "text": page.get("text", "")[:900],
-                        "logs": app.logs()[-1500:],
-                    }
-            return {"ok": True, "text": page.get("text", "")[:700]}
+            return self._replay_on(self._fresh(patch), steps, checks)
         except (BrowserError, AppStartError, RecipeError) as error:
             return {"lost": str(error)[:1500]}
         finally:
             self._trails.pop(patch, None)
 
+    def _replay_on(self, app: AppProcess, steps: Trail, checks: list[dict[str, Any]]) -> dict[str, Any]:
+        page: dict[str, Any] = {}
+        for index, step in enumerate(steps):
+            if step["action"] == "check":
+                if not app.check(step["check"]):
+                    return {"stuck": index, "error": describe_failure(step["check"]), "text": page.get("text", "")[:700]}
+                continue
+            page = app.step(step)
+            if not page["done"]:
+                return {"stuck": index, "error": page["error"], "text": page["text"][:700]}
+        for index, check in enumerate(checks):
+            problem = event_problem(check["kind"], page) if check["kind"] in EVENT_CHECKS else None
+            if problem or (check["kind"] not in EVENT_CHECKS and not app.check(check)):
+                return {
+                    "failed": index,
+                    "error": problem or describe_failure(check),
+                    "path": page.get("path", ""),
+                    "text": page.get("text", "")[:900],
+                    "logs": app.logs()[-1500:],
+                }
+        return {"ok": True, "text": page.get("text", "")[:700]}
+
+    def _in_production(self, patch: str, steps: Trail, checks: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """The same steps in the app as its visitors get it. None if octo already runs that."""
+        tree = self._tree(patch)
+        try:
+            recipe = production_recipe(tree)
+            if recipe is None:
+                return None
+            with self.launcher(tree, f"{self.name}-{_key(patch)}-built", recipe=recipe) as app:
+                app.reset()
+                return self._replay_on(app, steps, checks)
+        except (BrowserError, AppStartError, RecipeError) as error:
+            return {"lost": str(error)[:1500]}
+
+    def _check_production(self, patch: str, steps: Trail, checks: list[dict[str, Any]]) -> tuple[bool | None, str]:
+        """Does the change also work once the app is built? None: octo can't tell."""
+        result = self._in_production(patch, steps, checks)
+        if result is None or result.get("ok"):
+            return (None if result is None else True), ""
+        # Some apps can't be used here once built, whatever the change. Compare with the original.
+        key = json.dumps([steps, checks], sort_keys=True)
+        if key not in self._built:
+            self._built[key] = self._in_production("", steps, checks) or {}
+        before = self._built[key]
+        if not before.get("ok") and "failed" not in before:
+            return None, ""
+        return False, result.get("error") or result.get("lost") or ""
+
     @_one_at_a_time
     def confirm(self, steps: Trail, checks: list[dict[str, Any]]) -> dict[str, Any]:
         """A bug is only real if a fresh copy fails the same way every time."""
-        results = [self.replay(steps, checks) for _ in range(REPLAYS)]
+        base = self._app("")
+        self._trails.pop("", None)
+        while len(self._copies) < REPLAYS - 1:
+            self._copies.append(self.launcher(self._tree(""), f"{self.name}-base-{len(self._copies) + 2}"))
+
+        def once(app: AppProcess) -> dict[str, Any]:
+            try:
+                app.reset()
+                return self._replay_on(app, steps, checks)
+            except (BrowserError, AppStartError, RecipeError) as error:
+                return {"lost": str(error)[:1500]}
+
+        with ThreadPoolExecutor(REPLAYS) as pool:
+            results = list(pool.map(once, [base, *self._copies]))
+        # Three at once can be too much for a small machine, which says nothing about the app.
+        results = [once(base) if "lost" in item else item for item in results]
         first = results[0]
         same = all("failed" in item and item["failed"] == first["failed"] for item in results) if "failed" in first else False
         return {"confirmed": same, "times": REPLAYS, **first}
@@ -304,6 +411,7 @@ class AppBench:
     def verify_patch(self, patch: str, steps: Trail, checks: list[dict[str, Any]], healthy: list[Trail],
                      on_working: Callable[[], None] = lambda: None) -> dict[str, Any]:
         """Does the changed app work now, and does what worked before still work?"""
+        self._close_copies()
         try:
             changed = self.files_after(patch)
             for item in changed:
@@ -332,9 +440,18 @@ class AppBench:
                         + "\n".join(describe_step(step) for step in flow)
                         + f"\n{again.get('error') or again.get('lost')}\n{again.get('text', '')}",
                     }
+            built, error = self._check_production(patch, steps, checks)
+            if built is False:
+                return {
+                    "verified": False,
+                    "observation": "It works in the development server, but not in the production build that the "
+                    f"app's visitors get:\n{error}\nDon't rely on the development server.",
+                }
             return {
                 "verified": True,
-                "observation": "The app works now, and what worked before still works.",
+                "built": built,
+                "observation": "The app works now, and what worked before still works."
+                + (" So does its production build." if built else ""),
                 "changed_files": [item["path"] for item in changed],
             }
         finally:
@@ -342,12 +459,17 @@ class AppBench:
 
     @_one_at_a_time
     def close(self) -> dict[str, Any]:
+        self._close_copies()
         for patch in list(self._apps):
             self._discard(patch)
         shutil.rmtree(self.workdir, ignore_errors=True)
         return {}
 
     # -- internals ---------------------------------------------------------
+
+    def _close_copies(self) -> None:
+        while self._copies:
+            self._copies.pop().close()
 
     def _tree(self, patch: str) -> Path:
         key = _key(patch)
@@ -406,6 +528,14 @@ def _key(patch: str) -> str:
     return hashlib.sha256(patch.encode()).hexdigest()[:8] if patch.strip() else "base"
 
 
+def idle_controls(page: dict[str, Any]) -> list[dict[str, Any]]:
+    """What nothing seems connected to. Clicking it is the proof."""
+    return [
+        {"action": "click", "selector": item["selector"], "name": item["name"]}
+        for item in page["elements"] if item.get("idle") and item.get("name")
+    ]
+
+
 def describe_step(step: dict[str, Any]) -> str:
     action, name = step["action"], step.get("name") or step.get("selector", "")
     if action == "check":
@@ -433,6 +563,7 @@ def describe_check(check: dict[str, Any]) -> str:
         "no_script_error": "the page's script doesn't crash",
         "no_missing_page": "the link leads to a page",
         "no_broken_image": "the page's images load",
+        IDLE: "clicking it does something",
     }[check["kind"]]
 
 

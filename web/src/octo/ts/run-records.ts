@@ -74,10 +74,21 @@ export function findingBlock(finding: Finding, activity: Activity[], load: LoadP
   return block;
 }
 
+/** Something the app shows but that was never built. Only its owner can say what it should do. */
+export function questionBlock(finding: Finding): HTMLElement {
+  return el('li', 'question',
+    el('h3', 'question__title', finding.title),
+    el('p', 'question__ask', finding.question ?? ''),
+    finding.reason ? el('p', 'question__why', finding.reason) : null,
+    el('details', 'finding__steps', el('summary', '', 'see it yourself'),
+      el('ol', '', ...finding.steps.map((step) => el('li', '', sentence(step))))));
+}
+
 /** Each goal with how it went. Pressing one plays it again. */
 export function goalRows(activity: Activity[], result: Result | null, play: (goal: number) => void): HTMLElement[] {
   const verdicts = new Map(activity.filter((item) => item.kind === 'decided').map((item) => [item.finding_id, item.outcome]));
   const goals = activity.filter((item) => item.kind === 'goal' && item.goal);
+  const waits = (item: Activity): boolean => verdicts.get(item.finding_id) === 'unfinished';
   if (!goals.length) return (result?.goals_tried ?? []).map((goal) => el('li', 'goal', el('span', 'goal__text', goal)));
   return goals.map((goal) => {
     const own = activity.filter((item) => item.goal === goal.goal);
@@ -86,7 +97,8 @@ export function goalRows(activity: Activity[], result: Result | null, play: (goa
     const real = problems.some((item) => !verdicts.has(item.finding_id) || verdicts.get(item.finding_id) === 'bug');
     const fixed = problems.length > 0 && problems.every((item) => activity.some((other) => other.kind === 'fixed' && other.finding_id === item.finding_id));
     let state = el('span', 'goal__state', 'trying it now');
-    if (end === 'works') state = el('span', 'pill pill--live', 'works');
+    if (problems.some(waits) && !real) state = el('span', 'goal__state', 'not built yet');
+    else if (end === 'works') state = el('span', 'pill pill--live', 'works');
     else if (end === 'problem') state = fixed ? el('span', 'pill pill--live', 'broke, now fixed') : real ? el('span', 'pill pill--err', 'broke') : el('span', 'goal__state', 'looked wrong, but isn’t');
     else if (end || result) state = el('span', 'goal__state', 'couldn’t finish');
     const steps = own.filter((item) => item.kind === 'step').length;
@@ -99,7 +111,7 @@ export function goalRows(activity: Activity[], result: Result | null, play: (goa
 }
 
 export function letGo(result: Result | null): HTMLElement | null {
-  const items = (result?.findings ?? []).filter((item) => !isReal(item));
+  const items = (result?.findings ?? []).filter((item) => !isReal(item) && item.status !== 'unfinished');
   if (!items.length) return null;
   return el('div', 'let-go', el('h3', '', 'Looked wrong, but isn’t'),
     el('ul', '', ...items.map((item) => {

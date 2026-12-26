@@ -30,6 +30,7 @@ export type Finding = {
   actual: string;
   status: string;
   reason: string | null;
+  question?: string | null;
   pr_number: number | null;
   pr_url: string | null;
 };
@@ -106,10 +107,12 @@ export function outcomeOf(result: Result): string {
   const things = count(result.goals_tried.length, 'thing');
   const real = result.findings.filter(isReal);
   const fixed = real.filter((item) => item.pr_url).length;
+  const unfinished = result.findings.filter((item) => item.status === 'unfinished').length;
+  const questions = unfinished ? ` ${count(unfinished, 'thing isn’t', 'things aren’t')} finished and ${unfinished === 1 ? 'needs' : 'need'} an answer from you.` : '';
   switch (result.status) {
     case 'completed':
-      if (!real.length) return `octo tried ${things} in your app and found nothing broken.`;
-      return `octo tried ${things} in your app and found ${count(real.length, 'problem')}. ${fixed ? `${count(fixed, 'fix', 'fixes')} ready for you.` : 'None are fixed yet.'}`;
+      if (!real.length) return `octo tried ${things} in your app and found nothing broken.${questions}`;
+      return `octo tried ${things} in your app and found ${count(real.length, 'problem')}. ${fixed ? `${count(fixed, 'fix', 'fixes')} ready for you.` : 'None are fixed yet.'}${questions}`;
     case 'could_not_start':
       return 'octo couldn’t start your app. If it needs special steps, add an octo.yaml file to your repo that says how to start it.';
     case 'quota_exhausted':

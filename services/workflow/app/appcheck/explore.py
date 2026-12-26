@@ -12,15 +12,18 @@ from agentteam_contracts import EventWrite, ModelCallRequest, ModelOutcome, Samp
 from ..roles import StepJournal, _decode_json_object, estimate_messages_tokens
 from .bench import (
     EVENT_CHECKS,
+    IDLE,
     AppBench,
     describe_check,
     describe_failure,
     describe_step,
     event_problem,
+    idle_controls,
 )
 from .story import Story
 
-FOUND_LIMIT = 8
+FOUND_LIMIT = 10
+IDLE_LIMIT = 8
 _CHECK_KINDS = {"text", "no_text", "url"}
 _KEYS = {"Enter", "Escape", "Tab", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Space", "Backspace", "Delete"}
 
@@ -55,15 +58,24 @@ USE_PROMPT = (
     "Rules: ref is the number in [brackets]. Check that what you entered was really kept, including "
     "every field and file, and again after a reload. Use exact words you typed or that the page "
     "promises. Report a bug the first time you see it. Don't try the same thing again first: octo "
-    "repeats your steps itself, and a second click can undo the first. A missing feature, a design you dislike or a rejected bad input is not a bug."
+    "repeats your steps itself, and a second click can undo the first. A design you dislike, a rejected bad input or something the app never offers is not a bug. A button "
+    "or form that is there but does nothing is."
 )
 JUDGE_PROMPT = (
     "You decide whether something found while using a web app is a real bug its owner would want fixed. "
     + _COPY + " "
-    "Say not_a_bug if the expectation is a guess the app never promised, if the input was wrong, if it "
-    "is only a missing feature, or if it happens only because this copy has no internet, no real keys "
-    "or no data. "
-    'Reply with one JSON object and nothing else: {"verdict": "bug" or "not_a_bug", "reason": "one sentence"}'
+    "Choose one verdict.\n"
+    "bug: the app has this feature and it is broken, or what is missing has one obvious meaning using only "
+    "what the app already has, such as a button that should scroll to a section on the same page.\n"
+    "unfinished: the app shows a button, form or page for something that was never built, and building it "
+    "means choosing something only the owner can choose: where messages are sent, how a cart, payment or "
+    "account should work, what a page should say. A made-up version would look finished and not be.\n"
+    "not_a_bug: the expectation is a guess the app never promised, the input was wrong, or it happens only "
+    "because this copy has no internet, no real keys or no data.\n"
+    "If the owner's notes already answer what you would ask, it is a bug, not unfinished.\n"
+    'Reply with one JSON object and nothing else: {"verdict": "bug", "unfinished" or "not_a_bug", '
+    '"reason": "one sentence", "question": "only for unfinished: the one short question whose answer would '
+    'let someone build it, in plain words for an owner who may not write code"}'
 )
 
 
@@ -110,21 +122,40 @@ class Controls:
 
     seen: dict[tuple[str, str], str] = field(default_factory=dict)
     used: set[tuple[str, str]] = field(default_factory=set)
+    # What nothing seems connected to, and how to get there.
+    idle: dict[tuple[str, str], tuple[list[dict[str, Any]], dict[str, Any]]] = field(default_factory=dict)
 
     @staticmethod
     def _key(role: str, selector: str) -> tuple[str, str]:
         # One checkbox in a list is like the next; so are the buttons of numbered rows.
         return role, "" if role in {"checkbox", "radio"} else re.sub(r"\d+", "N", selector)
 
-    def look(self, page: dict[str, Any]) -> None:
+    def look(self, page: dict[str, Any], trail: list[dict[str, Any]] | None = None) -> None:
+        if trail:
+            self.note_idle(trail, idle_controls(page))
         for item in page["elements"]:
             if item["role"] != "link" and not item.get("disabled"):
                 self.seen.setdefault(self._key(item["role"], item["selector"]), f"{item['role']} “{item.get('name', '')}”")
+
+    def note_idle(self, trail: list[dict[str, Any]], clicks: list[dict[str, Any]]) -> None:
+        for click in clicks:
+            self.idle.setdefault(self._key("idle", click["selector"] + click["name"]), (trail, click))
+
+    def take_idle(self) -> list[tuple[list[dict[str, Any]], list[dict[str, Any]]]]:
+        """The ones not yet clicked, together with others in the same place."""
+        places: dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]] = {}
+        for key, (trail, click) in self.idle.items():
+            if key in self.used:
+                continue
+            self.used |= {key, self._key("button", click["selector"])}
+            places.setdefault(repr(trail), (trail, []))[1].append(click)
+        return list(places.values())
 
     def use(self, page: dict[str, Any], step: dict[str, Any]) -> None:
         for item in page["elements"]:
             if item["selector"] == step.get("selector"):
                 self.used.add(self._key(item["role"], item["selector"]))
+                self.used.add(self._key("idle", item["selector"] + item.get("name", "")))
 
     def leftover_goal(self) -> str | None:
         """One more goal for what no goal touched, such as controls that only appear
@@ -204,14 +235,17 @@ def render_page(page: dict[str, Any], *, elements: int, text: int) -> str:
 
 
 def use_messages(
-    goal: str, trail: list[dict[str, Any]], page: dict[str, Any], note: str, turns_left: int, cap: Cap
+    goal: str, trail: list[dict[str, Any]], page: dict[str, Any], note: str, turns_left: int, cap: Cap,
+    known: list[str] | None = None,
 ) -> list[dict[str, str]]:
     messages: list[dict[str, str]] = []
     for elements, text, steps in ((60, 1800, 40), (45, 1200, 20), (30, 700, 12), (15, 300, 6), (8, 120, 3)):
         past = [describe_step(step) for step in trail]
         done = "\n".join(f"- {line}" for line in past[-steps:])
         user = (
-            f"Goal: {goal}\nWhat you did so far:\n{done or '- nothing yet'}\n\n"
+            f"Goal: {goal}\n"
+            + (f"Already reported, so leave these alone and go on without them: {'; '.join(known[-8:])}\n" if known else "")
+            + f"What you did so far:\n{done or '- nothing yet'}\n\n"
             f"{render_page(page, elements=elements, text=text)}\n\n"
             + (f"Note: {note}\n" if note else "")
             + f"You have {turns_left} moves left. Your next move, as one JSON object:"
@@ -273,16 +307,55 @@ def fingerprint(steps: list[dict[str, Any]], checks: list[dict[str, Any]], actua
     return hashlib.sha256(f"{checks[0]['kind']}|{what}".encode()).hexdigest()[:16]
 
 
+def shorten(text: Any, limit: int) -> str:
+    """People read these, so never stop in the middle of a word."""
+    words = " ".join(str(text or "").split())
+    return words if len(words) <= limit else words[: limit - 1].rsplit(" ", 1)[0] + "…"
+
+
 def _finding(goal: str, title: str, expected: str, actual: str, steps: list[dict[str, Any]], checks: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "id": fingerprint(steps, checks, actual),
         "goal": goal,
-        "title": " ".join(title.split())[:120],
-        "expected": " ".join(expected.split())[:400],
-        "actual": " ".join(actual.split())[:400],
+        "title": shorten(title, 120),
+        "expected": shorten(expected, 400),
+        "actual": shorten(actual, 400),
         "steps": steps,
         "checks": checks,
     }
+
+
+def idle_finding(goal: str, trail: list[dict[str, Any]], click: dict[str, Any], actual: str) -> dict[str, Any]:
+    return _finding(
+        goal, f"“{click['name']}” does nothing", f"Clicking “{click['name']}” does what it says", actual,
+        [*trail, click], [{"kind": IDLE}],
+    )
+
+
+async def press_idle(journal: StepJournal, bench: AppBench, controls: Controls, name: str) -> list[dict[str, Any]]:
+    """Click what looks connected to nothing and that no goal has clicked."""
+    found = []
+    for number, (trail, clicks) in enumerate(controls.take_idle()):
+        result = await journal.run_step(f"press:{name}:{number}", bench.press, trail=trail, steps=clicks[:IDLE_LIMIT])
+        found += [idle_finding("Look around", trail, item["step"], item["actual"]) for item in result["idle"]]
+    return found
+
+
+def _doing(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [step for step in steps if step["action"] not in {"wait", "check"}]
+
+
+def _dead_controls(crashes: list[dict[str, Any]], trail: list[dict[str, Any]], said: str) -> list[dict[str, Any]]:
+    """The dead controls that a bug report is about: those it names, or else the one just clicked."""
+    dead = [item for item in crashes if item["checks"] == [{"kind": IDLE}]]
+    named = [
+        item for item in dead
+        if item["steps"][-1]["name"]
+        and re.search(rf"(?<!\w){re.escape(item['steps'][-1]['name'])}(?!\w)", said, re.IGNORECASE)
+    ]
+    if not named and dead and dead[-1] is crashes[-1] and _doing(dead[-1]["steps"]) == _doing(trail):
+        return dead[-1:]
+    return named
 
 
 def survey_findings(survey: dict[str, Any]) -> list[dict[str, Any]]:
@@ -303,7 +376,7 @@ def survey_findings(survey: dict[str, Any]) -> list[dict[str, Any]]:
 
 async def try_goal(
     journal: StepJournal, bench: AppBench, run_id: str, number: int, goal: str, *, turns: int, cap: Cap,
-    controls: Controls, story: Story,
+    controls: Controls, story: Story, known: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]] | None]:
     """Use the app towards one goal. Returns what broke and, if it worked, the steps."""
     name = f"goal:{number}"
@@ -311,7 +384,7 @@ async def try_goal(
     page = await journal.run_step(f"{name}:start", bench.perform, trail=[], step=start)
     if "lost" in page or not page["done"]:
         return [], None
-    controls.look(page)
+    controls.look(page, [start])
     await story.add("step", describe_step(start), goal=number + 1, photo=bench.picture, page=page["path"][:300])
     trail = [start]
     note = ""
@@ -321,7 +394,7 @@ async def try_goal(
     for turn in range(turns):
         data = await ask(
             journal, run_id, f"{name}:turn:{turn}", "reproducer",
-            use_messages(goal, trail, page, note, turns - turn, cap),
+            use_messages(goal, trail, page, note, turns - turn, cap, known),
         )
         if data is None:
             note = "Your last reply was not one JSON object."
@@ -360,6 +433,15 @@ async def try_goal(
             if result["holds"]:
                 note = f"That is not broken: {describe_check(check)} already. Carry on, or give a check that fails."
                 continue
+            dead = _dead_controls(crashes, trail, " ".join(texts))  # type: ignore[arg-type]
+            if len(dead) > 1:
+                # One may be a bug and the next something nobody built, so each stays a finding of its own.
+                return crashes, None
+            if dead:
+                # octo already proved that nothing is connected. The model says it better, but its check is
+                # a guess at how the owner would build it, and would turn down other good fixes.
+                said = _finding(goal, *texts, dead[0]["steps"], dead[0]["checks"])  # type: ignore[arg-type]
+                return [{**said, "id": item["id"]} if item is dead[0] else item for item in crashes], None
             checks = [check]
             if crashes and crashes[-1]["steps"] == trail:
                 # One bug, seen twice: it must stop crashing and give the right result.
@@ -375,7 +457,7 @@ async def try_goal(
             return crashes, None
         if after["done"]:
             controls.use(page, step)
-        controls.look(after)
+        controls.look(after, [*trail, step] if after["done"] else trail)
         page = after
         await story.add(
             "step", describe_step(step), goal=number + 1, outcome=None if after["done"] else "failed",
@@ -389,6 +471,13 @@ async def try_goal(
         note = " ".join(
             f"The page asked “{event['message']}” and you said yes." for event in after["events"] if event["kind"] == "dialog"
         )
+        idle = event_problem(IDLE, after)
+        if idle:
+            crashes.append(idle_finding(goal, trail[:-1], step, idle))
+            note += (
+                " Nothing happened: nothing is connected to this control. octo wrote that down. Carry on if you can "
+                "reach the goal another way. If not, report it with bug and say what a person would expect."
+            )
         for kind in ("no_server_error", "no_script_error"):
             problem = event_problem(kind, after)
             if problem:
@@ -397,26 +486,41 @@ async def try_goal(
                 )
                 note += f" Something broke: {problem}. Report it with bug and check for what a person should see here instead."
                 break
-    return crashes, trail[:checked] if checked and not crashes else None
+    broken = any(item["checks"][0]["kind"] != IDLE for item in crashes)
+    return crashes, trail[:checked] if checked and not broken else None
+
+
+def control_names(finding: dict[str, Any]) -> list[str]:
+    """The last things octo used, which the source should mention."""
+    names = [step["name"] for step in reversed(finding["steps"]) if step.get("name")]
+    return list(dict.fromkeys(names))[:2]
 
 
 async def judge(
-    journal: StepJournal, run_id: str, finding: dict[str, Any], proof: dict[str, Any], *, cap: Cap
-) -> tuple[bool, str]:
-    """A second opinion from the reviewer role, which did not find the bug."""
+    journal: StepJournal, run_id: str, finding: dict[str, Any], proof: dict[str, Any], *,
+    source: str = "", notes: str = "", cap: Cap,
+) -> tuple[str, str, str]:
+    """A second opinion from the reviewer role, which did not find the bug.
+
+    Returns the verdict, the reason and, for something unfinished, the question."""
     messages: list[dict[str, str]] = []
-    for text, logs in ((900, 1200), (500, 500), (200, 200)):
+    for text, logs, code in ((900, 1200, 1800), (500, 500, 1000), (200, 200, 400)):
         steps = "\n".join(f"- {describe_step(step)}" for step in finding["steps"])
         user = (
             f"Goal: {finding['goal']}\nSteps:\n{steps}\nExpected: {finding['expected']}\n"
             f"Actual: {finding['actual']}\nThis happened {proof['times']} times out of {proof['times']}: {proof['error']}\n"
-            f"The page then shows:\n<<<\n{proof['text'][:text]}\n>>>\nServer log:\n<<<\n{proof['logs'][-logs:]}\n>>>"
+            f"The page then shows:\n<<<\n{proof['text'][:text]}\n>>>\nServer log:\n<<<\n{proof['logs'][-logs:]}\n>>>\n"
+            f"Where the source mentions these controls:\n<<<\n{source[:code] or 'nowhere'}\n>>>\n"
+            f"The owner's notes: {notes or 'none'}"
         )
         messages = _messages(JUDGE_PROMPT, user)
         if cap.fits(messages):
             break
     for attempt in range(2):
         data = await ask(journal, run_id, f"judge:{finding['id']}:{attempt}", "tester", messages)
-        if data and data.get("verdict") in {"bug", "not_a_bug"}:
-            return data["verdict"] == "bug", str(data.get("reason", ""))[:300]
-    return False, "The second opinion could not be read, so octo left this alone."
+        if data and data.get("verdict") in {"bug", "unfinished", "not_a_bug"}:
+            question = shorten(data.get("question"), 300)
+            if data["verdict"] == "unfinished" and not question:
+                question = f"What should happen here: {finding['title']}?"
+            return data["verdict"], shorten(data.get("reason"), 400), question
+    return "not_a_bug", "The second opinion could not be read, so octo left this alone.", ""

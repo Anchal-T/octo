@@ -118,7 +118,8 @@ def _about_reply(request: ModelCallRequest, outcome: ModelOutcome) -> str:
     if "goals" in data:
         return f"plans {len(data['goals'])} thing{'' if len(data['goals']) == 1 else 's'} to try"
     if "verdict" in data:
-        verdict = {"bug": "it is a real bug", "not_a_bug": "not a bug", "approve": "approves the fix"}
+        verdict = {"bug": "it is a real bug", "not_a_bug": "not a bug", "unfinished": "it was never finished",
+                   "approve": "approves the fix", "needs_owner": "its owner has to decide first"}
         why = data.get("reason") or data.get("summary") or data.get("notes") or ""
         return f"{verdict.get(data['verdict'], 'asks for changes')}: {why}".rstrip(": ")
     action, value = data.get("action"), data.get("value") or data.get("path") or data.get("key") or ""
@@ -159,4 +160,11 @@ def _about_result(name: str, arguments: dict[str, Any], result: dict[str, Any]) 
         return "read the changed files for the pull request", None, False
     if name.startswith("guard:"):
         return "tried again what already worked", result.get("error"), not result.get("ok")
+    if name.startswith("press:"):
+        names = [f"“{item['step']['name']}”" for item in result["idle"]]
+        return f"clicked what nobody had used: {', '.join(names) + ' do nothing' if names else 'it all does something'}", None, False
+    if name.startswith("source:"):
+        return "looked up these controls in the source", result["text"] or None, False
+    if name.startswith("merges:"):
+        return "this fix can be merged with the others" if result["ok"] else "this fix clashes with another one", None, not result["ok"]
     return "done", None, False

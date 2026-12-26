@@ -1,5 +1,6 @@
 import asyncio
 import io
+import json
 import subprocess
 import tarfile
 from datetime import UTC, datetime
@@ -14,10 +15,15 @@ from services.workflow.app.appcheck.bench import AppBench, git, make_repo
 from services.workflow.app.appcheck.explore import (
     Cap,
     Controls,
+    _dead_controls,
     fingerprint,
+    idle_finding,
     use_messages,
 )
+from services.workflow.app.appcheck.launch import AppStartError
 from services.workflow.app.appcheck.local import LocalJournal
+from services.workflow.app.appcheck.recipe import production_recipe
+from services.workflow.app.appcheck.repair import fix_messages
 from services.workflow.app.appcheck.run import Limits, run_app_check
 from services.workflow.app.appcheck.story import STEPS_LIMIT, Story
 from services.workflow.app.main import app
@@ -174,6 +180,147 @@ def test_a_bug_already_found_survives_a_model_that_stops_while_looking(tmp_path)
     result, _, opened = check(tmp_path, answers, limits=Limits(goals=2))
     assert (result.status, result.findings[0].status) == ("completed", "fixed")
     assert len(opened) == 1
+
+
+def test_a_dead_button_is_found_even_if_no_goal_clicks_it(tmp_path):
+    question = "Where should messages be sent?"
+    answers = {
+        **ADD_A_NOTE, "goal:0:turn:3": {"action": "done"},
+        "judge": {"verdict": "unfinished", "reason": "Sending was never built.", "question": question},
+    }
+    result, model, opened = check(tmp_path, answers, app="keep dead")
+    [finding] = result.findings
+    assert (finding.title, finding.status, finding.question) == ("“send” does nothing", "unfinished", question)
+    assert finding.steps == ["opened /", "clicked “send”"]
+    assert opened == []
+    assert not any(request.role == "fixer" for request in model.requests)
+
+
+def test_a_dead_button_on_the_way_is_one_finding_in_the_models_words(tmp_path):
+    answers = {
+        "plan:0": {"goals": ["Send a note"]},
+        "goal:0:turn:0": {"action": "click", "ref": 3},
+        "goal:0:turn:1": {"action": "wait"},
+        "goal:0:turn:2": {
+            "action": "bug", "title": "Sending does nothing", "expected": "It is sent", "actual": "Nothing",
+            "check": {"kind": "text", "value": "sent"},
+        },
+        "goal:1:turn:0": {"action": "done"},
+        "judge": {"verdict": "unfinished", "reason": "Never built.", "question": "Sent to whom?"},
+    }
+    result, _, _ = check(tmp_path, answers, app="keep dead")
+    assert [(item.title, item.status) for item in result.findings] == [("Sending does nothing", "unfinished")]
+
+
+def test_a_report_belongs_to_the_dead_button_it_names():
+    trail, crashes = [{"action": "goto", "path": "/"}], []
+    for name in ("Add", "Send Message", "Our Story"):
+        click = {"action": "click", "selector": name, "name": name}
+        crashes.append(idle_finding("Look around", trail, click, "nothing"))
+        trail = [*trail, click]
+    assert _dead_controls(crashes, trail, "Send Message button does nothing") == [crashes[1]]
+    assert _dead_controls(crashes, trail, "Add and Our Story do nothing") == [crashes[0], crashes[2]]
+    assert _dead_controls(crashes, trail, "Nothing happens") == [crashes[2]]  # no name, so it means the last click
+    assert _dead_controls(crashes, [*trail, {"action": "reload"}], "The address is wrong") == []
+
+
+def test_the_fixer_is_told_what_waits_for_the_owner():
+    finding = {"title": "Shop does nothing", "steps": [], "expected": "", "actual": ""}
+    app = {"kind": "node", "notes": "", "files": []}
+    proof = {"error": "", "text": "", "logs": ""}
+    said = fix_messages("a/b", app, finding, proof, "", "It should scroll.", ["“Add to Cart” does nothing"])[1]["content"]
+    assert "Why it is a bug: It should scroll." in said
+    assert "don't build these: “Add to Cart” does nothing" in said
+
+
+def test_the_judge_sees_the_source_and_the_owners_notes(tmp_path):
+    _, model, _ = check(tmp_path, {**ADD_A_NOTE, **LOST, "judge": {"verdict": "not_a_bug", "reason": "x"}}, app="lose note add")
+    [asked] = [request for request in model.requests if request.role == "tester"]
+    assert "1:lose note add" in asked.messages[1]["content"]
+    assert "The owner's notes: none" in asked.messages[1]["content"]
+
+
+def test_a_fix_that_invents_a_feature_becomes_a_question(tmp_path):
+    review = {"verdict": "needs_owner", "summary": "It makes up a mailbox.", "question": "Which address gets these?"}
+    result, _, opened = check(tmp_path, {**ADD_A_NOTE, **LOST, **FIX, "review": review})
+    assert (result.findings[0].status, result.findings[0].question) == ("unfinished", "Which address gets these?")
+    assert opened == []
+
+
+@pytest.mark.parametrize(("before", "status"), [("lose", "confirmed"), ("broken", "fixed")])
+def test_a_fix_must_work_in_production_if_octo_can_run_that(tmp_path, monkeypatch, before, status):
+    """`before` is what the unchanged production build does. If it can't start, it proves nothing."""
+    monkeypatch.setattr("services.workflow.app.appcheck.bench.production_recipe", lambda _tree: "built")
+    start = FakeApp.reset
+
+    def reset(self):
+        start(self)
+        if self.built and "lose" in self.words and before == "broken":
+            raise AppStartError("no production build")
+
+    monkeypatch.setattr(FakeApp, "reset", reset)
+    fix = {**FIX, "fix:0": '{"action":"bash"}\necho devonly > app.txt'}
+    fix |= {f"fix:{turn}": {"action": "submit", "summary": "Fixed"} for turn in range(1, 9)}
+    result, model, opened = check(tmp_path, {**ADD_A_NOTE, **LOST, **fix}, limits=Limits(goals=1, fix_turns=3))
+    assert result.findings[0].status == status
+    assert len(opened) == (status == "fixed")
+    if opened:
+        assert "production build was tried" not in opened[0][2]
+    else:
+        assert any("not in the production build" in message["content"] for request in model.requests for message in request.messages)
+
+
+def test_the_pull_request_says_when_production_was_tried(tmp_path, monkeypatch):
+    monkeypatch.setattr("services.workflow.app.appcheck.bench.production_recipe", lambda _tree: "built")
+    _, _, opened = check(tmp_path, {**ADD_A_NOTE, **LOST, **FIX})
+    assert "The production build was tried too" in opened[0][2]
+
+
+def test_two_changes_to_the_same_lines_do_not_merge(tmp_path):
+    bench = AppBench("octo-test", tmp_path / "work", lambda tree: (tree / "app.txt").write_text("\n".join("abcdefghi") + "\n"), launcher=FakeApp)
+
+    def patch(old, new):
+        edited = tmp_path / f"edited-{new}"
+        subprocess.run(["cp", "-r", bench.repo(), edited], check=True)
+        path = edited / "app.txt"
+        path.write_text(path.read_text().replace(old, new))
+        git(edited, "add", "--all")
+        return git(edited, "diff", "--cached", "HEAD")
+
+    first = patch("a", "one")
+    assert bench.merges(patch("i", "two"), [first]) == {"ok": True}
+    assert bench.merges(patch("a", "three"), [first]) == {"ok": False}
+
+
+def node_app(tmp_path, scripts, **files):
+    (tmp_path / "package.json").write_text(json.dumps({"scripts": scripts}))
+    for name, text in files.items():
+        (tmp_path / name.replace("__", ".")).write_text(text)
+    return production_recipe(tmp_path)
+
+
+def test_production_is_a_static_page_or_the_start_script(tmp_path):
+    page = {"dev": "vite --port 3000", "build": "vite build"}
+    built = node_app(tmp_path, page, __env__example="VITE_NAME=a $b\n")
+    assert "RUN npm run build" in built.generated
+    assert 'ENV VITE_NAME="a \\$b"' in built.generated
+    assert "octo-serve.cjs 8000" in built.generated
+    server = node_app(tmp_path, {"dev": "next dev", "build": "next build", "start": "next start"})
+    assert "npm run build" in server.generated and "npm run start" in server.generated
+
+
+@pytest.mark.parametrize(
+    ("scripts", "files"),
+    [
+        ({"dev": "vite & node api.js", "build": "vite build"}, {}),  # the page alone is not the app
+        ({"dev": "vite", "build": "vite build"}, {"vite__config__ts": "server: {proxy: {}}"}),
+        ({"dev": "vite"}, {}),
+        ({"start": "node server.js"}, {}),
+        ({"dev": "vite", "build": "vite build"}, {"octo__yaml": "start: npm run preview"}),
+    ],
+)
+def test_production_is_left_out_when_octo_cannot_run_it(tmp_path, scripts, files):
+    assert node_app(tmp_path, scripts, **files) is None
 
 
 def test_what_no_goal_touched_becomes_one_more_goal(tmp_path):
