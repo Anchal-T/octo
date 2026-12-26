@@ -21,7 +21,8 @@ from agentteam_contracts import (
     AppCheckResult,
     AppCheckState,
     GithubWriteOutcome,
-    OpenPrRequest,
+    ModelCallRequest,
+    ModelOutcome,
 )
 from fastapi import APIRouter, Header, HTTPException
 from restate.client_types import HttpError as RestateHttpError
@@ -29,9 +30,15 @@ from restate.client_types import HttpError as RestateHttpError
 from .appcheck.bench import AppBench
 from .appcheck.explore import Cap
 from .appcheck.launch import TOOLS_IMAGE, AppProcess
+from .appcheck.offer import pull_request
 from .appcheck.repair import Fix
 from .appcheck.run import Limits, run_app_check
-from .issue_run_v2 import RestateStepJournal, _durable_github_write, settings
+from .issue_run_v2 import (
+    RestateStepJournal,
+    _durable_github_write,
+    call_model,
+    settings,
+)
 from .sandbox import DockerSandbox
 
 
@@ -150,19 +157,12 @@ def pr_opener(
     write: Callable[[str, str, dict[str, Any]], Awaitable[GithubWriteOutcome]],
 ) -> Callable[[dict[str, Any], Fix, str], Awaitable[dict[str, Any]]]:
     async def open_pr(finding: dict[str, Any], fix: Fix, body: str) -> dict[str, Any]:
-        pull_request = OpenPrRequest(
-            idempotency_key=f"{request.run_id}:{finding['id']}:open-pr",
-            # The finding's own id names the branch, so one bug gets one PR.
-            issue_id=f"octo-{finding['id']}",
-            base_commit=head["head_sha"],
-            base_branch=head["default_branch"],
-            title=finding["title"],
-            body=body,
-            files=fix.files,
+        offer = pull_request(
+            request.run_id, finding, fix, body, base_commit=head["head_sha"], base_branch=head["default_branch"]
         )
         try:
             opened = await write(
-                f"open-pr:{finding['id']}", f"/v1/repos/{request.repo}/prs", pull_request.model_dump(mode="json")
+                f"open-pr:{finding['id']}", f"/v1/repos/{request.repo}/prs", offer.model_dump(mode="json")
             )
         except restate.TerminalError as error:
             if error.status_code == 409:  # the run was cancelled
@@ -247,6 +247,13 @@ async def start_check(request: AppCheckRequest, x_octo_internal: str = Header(de
     except httpx.HTTPError as error:
         raise HTTPException(503, "Restate is unavailable") from error
     return AppCheckState(run_id=request.run_id, repo=request.repo, stage="starting_app")
+
+
+@router.post("/v1/app-checks/model", response_model=ModelOutcome)
+def model_for_check(request: ModelCallRequest, x_octo_internal: str = Header(default="")) -> ModelOutcome:
+    """One model call for a check on GitHub's machines. The github service checks who asks."""
+    _authorize(x_octo_internal)
+    return call_model(request)
 
 
 @router.get("/v1/app-checks/{run_id}", response_model=AppCheckState)

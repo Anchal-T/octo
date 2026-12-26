@@ -49,6 +49,19 @@ class AppCheckResult(Contract):
     retry_at: datetime | None = None
 
 
+class AppCheckStart(Contract):
+    """What a check on GitHub's machines is told when it begins."""
+
+    run_id: str
+    repo: str
+    default_branch: str
+    flows: list[str] = Field(default_factory=list)
+
+
+class AppCheckStage(Contract):
+    stage: Literal["starting_app", "using_app", "confirming", "fixing"]
+
+
 class AppCheckState(Contract):
     """Progress of the latest check, for the website and the CLI."""
 

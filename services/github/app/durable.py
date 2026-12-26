@@ -49,6 +49,7 @@ TABLES: dict[str, tuple[str, ...]] = {
     "side_effect_receipt": ("seq",),
     "user_repo_connections": ("clerk_user_id",),
     "app_checks": ("run_id",),
+    "app_check_run": ("run_id",),
 }
 MIGRATIONS = Path(__file__).with_name("migrations")
 _MIGRATION_LOCK = 7_301_226  # any fixed number; it names this service's lock

@@ -10,11 +10,15 @@ from agentteam_contracts import (
     IssueRunRequest,
     IssueRunResult,
     IssueRunResultV2,
+    ModelCallRequest,
+    ModelOutcome,
     RunStatus,
     RunStatusV2,
 )
 
 from .settings import WORKFLOW_START_TIMEOUT_S
+
+MODEL_CALL_TIMEOUT_S = 600
 
 StartResult = Literal["submitted", "rejected", "conflict", "unavailable"]
 ApprovalDeliveryResult = Literal[
@@ -125,6 +129,20 @@ class WorkflowClient:
             raise WorkflowUnavailable("workflow is unavailable") from error
         if response.status_code != 202:
             raise WorkflowUnavailable("workflow did not start the check")
+
+    async def call_model(self, request: ModelCallRequest) -> ModelOutcome:
+        """One model call for a check that runs on GitHub's machines."""
+        try:
+            response = await self.http.post(
+                f"{self.base_url}/v1/app-checks/model",
+                json=request.model_dump(mode="json"),
+                headers=self._internal,
+                timeout=MODEL_CALL_TIMEOUT_S,
+            )
+            response.raise_for_status()
+            return ModelOutcome.model_validate(response.json())
+        except (httpx.HTTPError, ValueError) as error:
+            raise WorkflowUnavailable("the model call failed") from error
 
     async def app_check(self, run_id: str) -> AppCheckState | None:
         try:

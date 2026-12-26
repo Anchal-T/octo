@@ -112,6 +112,9 @@ def fill(store):
     connect_repo(store, "user_1", 9001, 12345, "Anchal-T/sqlparse", NOW)
     with store.connection() as connection:
         connection.execute("INSERT INTO app_checks VALUES ('r1', 12345, '20261106', 1)")
+        connection.execute(
+            "INSERT INTO app_check_run VALUES ('r1', 'done', '555', '{}', ?)", (NOW.isoformat(),)
+        )
 
 
 def contents(store):

@@ -150,6 +150,7 @@ def release_app_check(store: Store, run_id: str) -> None:
     """Give back a check that never started."""
     with store.connection() as connection:
         connection.execute("DELETE FROM app_checks WHERE run_id = ?", (run_id,))
+        connection.execute("DELETE FROM app_check_run WHERE run_id = ?", (run_id,))
 
 
 def disconnect_repo(store: Store, clerk_user_id: str) -> bool:

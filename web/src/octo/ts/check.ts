@@ -6,6 +6,7 @@ const CHECK_URL = '/backend/v1/connections/me/check';
 const POLL_MS = 5000;
 
 const STAGES: Record<string, string> = {
+  waiting_for_github: 'Waiting for GitHub to start a machine…',
   starting_app: 'Building a private copy of your app…',
   using_app: 'Using your app like a person would…',
   confirming: 'Making sure what it found is real…',
@@ -29,6 +30,7 @@ type Result = {
   retry_at: string | null;
 };
 type Check = { stage: string; result: Result | null };
+type Setup = { reason: string; path: string; content: string; url: string };
 
 type Token = () => Promise<string | null>;
 
@@ -58,7 +60,7 @@ function outcomeOf(result: Result, broken: number): string {
       return `octo used up its model limit for now.${when}`;
     }
     default:
-      return 'octo hit a problem of its own. Try again.';
+      return result.reason ? `This check didn’t finish: ${result.reason}.` : 'octo hit a problem of its own. Try again.';
   }
 }
 
@@ -130,6 +132,24 @@ export function showCheck(root: HTMLElement, token: Token): void {
     button!.textContent = 'try it again';
   }
 
+  // octo runs on GitHub's machines, inside the person's own repo. That takes one small
+  // file, which they add themselves so that they see what it allows.
+  function askForSetup(setup: Setup): void {
+    state!.textContent = 'one more file';
+    status!.textContent =
+      'octo tries your app on GitHub’s own machines, inside your repo. Add this file once so it can. It lets octo read your repo, not change it.';
+    const link = element('a', 'btn btn--primary', 'add the file on github');
+    link.href = setup.url;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    const details = document.createElement('details');
+    details.append(element('summary', '', `what’s in ${setup.path}`), element('pre', 'connect__log', setup.content));
+    results!.replaceChildren(link, details);
+    button!.hidden = false;
+    button!.disabled = false;
+    button!.textContent = 'i’ve added it, try my app';
+  }
+
   function problem(message: string): void {
     status!.textContent = message;
     button!.hidden = false;
@@ -145,7 +165,11 @@ export function showCheck(root: HTMLElement, token: Token): void {
       }
       const res = await fetch(CHECK_URL, { method, headers: { Authorization: `Bearer ${value}` }, cache: 'no-store' });
       if (res.ok) render((await res.json()) as Check | null);
-      else if (res.status === 429) problem('octo has tried your app as often as it can today. Come back tomorrow.');
+      else if (res.status === 409) {
+        const { detail } = (await res.json()) as { detail: Setup };
+        if (detail.reason === 'setup_needed' && detail.url.startsWith('https://github.com/')) askForSetup(detail);
+        else problem('octo can’t try apps right now. Try again later.');
+      } else if (res.status === 429) problem('octo has tried your app as often as it can today. Come back tomorrow.');
       else problem('octo can’t try apps right now. Try again later.');
     } catch {
       problem('We couldn’t reach octo. Try again in a minute.');

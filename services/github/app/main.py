@@ -38,6 +38,17 @@ from .connections import (
     reserve_app_check,
 )
 from .durable import DurableCopy, DurableError
+from .github_checks import (
+    MAX_BODY_BYTES,
+    RUNNER_PREFIX,
+    WAITING,
+    add_check,
+    dispatch,
+    is_set_up,
+    read_check,
+    runner_router,
+    setup_needed,
+)
 from .install_verify import (
     InstallVerificationError,
     list_verified_repo_installations,
@@ -220,6 +231,13 @@ def create_app(
         # whatever the route is. In polling mode the runtime only exists once the app
         # has started, so the settings are read per request.
         active = app.state.runtime
+        if request.url.path.startswith(RUNNER_PREFIX):
+            # A check on GitHub's machines. The route checks its identity token, but
+            # the body is read before that, so its size is limited here.
+            length = request.headers.get("content-length", "0")
+            if "transfer-encoding" in request.headers or not length.isdecimal() or int(length) > MAX_BODY_BYTES:
+                return JSONResponse(status_code=413, content={"detail": "request is too large"})
+            return await call_next(request)
         if active is None or not active.settings.edge_token:
             return await call_next(request)
         if (
@@ -550,6 +568,25 @@ def create_app(
         latest = await _latest_check(active, record)
         if latest is not None and latest.result is None:
             return latest  # one at a time
+        on_github = active.settings.app_checks_run_on == "github"
+        access: RepoAccess | None = None
+        if on_github:
+            try:
+                access = await active.repos.access(record.repo_full_name)
+                ready = await is_set_up(access)
+                branch = "" if ready else (await access.github.get_repo()).default_branch
+            except RepoNotConnected as error:
+                raise HTTPException(status_code=404, detail=str(error)) from error
+            except GithubFailure as error:
+                raise _github_error(error) from error
+            if not ready:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "reason": "setup_needed",
+                        **setup_needed(record.repo_full_name, branch, active.settings.app_check_workflow),
+                    },
+                )
         run_id = reserve_app_check(
             active.store,
             record.repo_id,
@@ -563,11 +600,19 @@ def create_app(
             )
         check = AppCheckRequest(run_id=run_id, repo=record.repo_full_name)
         try:
+            if access is not None:
+                add_check(active.store, run_id, active.poller.clock())
             await active.store.flush()
+            if access is not None:
+                await dispatch(access, run_id)
+                return AppCheckState(run_id=run_id, repo=record.repo_full_name, stage=WAITING)
             await active.workflow.start_app_check(check)
         except DurableError:
             release_app_check(active.store, run_id)
             raise
+        except GithubFailure as error:
+            release_app_check(active.store, run_id)
+            raise _github_error(error) from error
         except WorkflowUnavailable as error:
             release_app_check(active.store, run_id)
             raise HTTPException(
@@ -577,6 +622,7 @@ def create_app(
             run_id=run_id, repo=record.repo_full_name, stage="starting_app"
         )
 
+    app.include_router(runner_router(_runtime))
     return app
 
 
@@ -593,6 +639,9 @@ async def _latest_check(
     run_id = latest_app_check(active.store, record.repo_id)
     if run_id is None:
         return None
+    on_github = read_check(active.store, run_id)
+    if on_github is not None:
+        return on_github.state(record.repo_full_name, active.poller.clock())
     try:
         return await active.workflow.app_check(run_id)
     except WorkflowUnavailable as error:

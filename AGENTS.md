@@ -81,6 +81,12 @@ Some notes predate these. These win:
   Running apps have no internet and no way back to the host; image builds do have
   internet. Owners can add an `octo.yaml` (`dir`, `dockerfile`, `install`, `build`,
   `start`, `port`, `env`, `notes`, `flows`) when octo can't tell how the app starts.
+- **App checks run on GitHub's machines** (Anchal, 2026-12-26), as an Actions job in the
+  connected repo, because there is no money for a server with Docker. The owner adds one
+  small file that calls `.github/workflows/app-check.yml` here. That workflow must keep
+  having no inputs and no secrets: the backend trusts a run by the identity token GitHub
+  signs for it (`services/github/app/github_checks.py`). Its log is public, so never print
+  what was found. `APP_CHECKS_RUN_ON=github` turns it on; `server` is the default.
 - **Any repository works, a fork or not** (Anchal, 2026-12-25). octo never writes to
   `andialbrecht/sqlparse` or `marshmallow-code/marshmallow` themselves, because those
   are other people's projects. Connected repos go through `github`'s

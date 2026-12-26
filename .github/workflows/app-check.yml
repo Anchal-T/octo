@@ -1,0 +1,49 @@
+# octo's app check, called from the small workflow file in a connected repo.
+# Its owner's Actions minutes are used, which cost nothing on a public repo.
+#
+# There are deliberately no inputs. Everything here is fixed by octo, so that the
+# backend can trust a run by its `job_workflow_ref` alone: a caller that could change
+# the backend's address, the machine or the command could take the identity token.
+name: octo app check
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  check:
+    name: try the app
+    # Never a self-hosted machine; the backend refuses those as well.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Get octo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: octo
+          persist-credentials: false
+      - name: Get the app
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: Prepare octo
+        working-directory: octo
+        run: |
+          uv sync --frozen --no-dev --package agentteam-workflow &
+          docker build --quiet --tag octo-tools:1 --file deploy/tools.Dockerfile deploy &
+          wait -n && wait -n
+      - name: Try the app
+        working-directory: octo
+        env:
+          OCTO_BACKEND: https://backend-production-907327cc.up.railway.app
+          OCTO_RUN_ID: ${{ github.event.client_payload.run_id }}
+        run: .venv/bin/python -m services.workflow.app.appcheck.on_github ../app

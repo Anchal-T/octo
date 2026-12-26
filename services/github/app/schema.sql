@@ -130,3 +130,12 @@ CREATE TABLE IF NOT EXISTS app_checks (
     number INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS app_checks_repo ON app_checks(repo_id, day, number);
+-- Where a check that runs on GitHub's machines has got to. No row: the workflow
+-- service runs that check and knows its state.
+CREATE TABLE IF NOT EXISTS app_check_run (
+    run_id TEXT PRIMARY KEY,
+    stage TEXT NOT NULL,
+    github_run TEXT,
+    result_json TEXT,
+    updated_at TEXT NOT NULL
+);

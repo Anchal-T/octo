@@ -26,6 +26,7 @@ GITHUB_APP_JWT_TTL_S = 540
 GITHUB_APP_TOKEN_REFRESH_BUFFER_S = 300
 GITHUB_ARCHIVE_MAX_BYTES = 200 * 1024 * 1024
 APP_CHECKS_PER_DAY = 3
+APP_CHECK_WORKFLOW = "Anchal-T/octo/.github/workflows/app-check.yml@refs/heads/main"
 # octo works on any repository its owner connects. These two are other people's
 # projects that the demo and the evaluation copy, so it must never write to them.
 FORBIDDEN_UPSTREAM_REPOS = frozenset(
@@ -35,6 +36,9 @@ FORBIDDEN_UPSTREAM_REPOS = frozenset(
     }
 )
 
+_WORKFLOW_REF = re.compile(
+    r"[\w.-]+/[\w.-]+/\.github/workflows/[\w.-]+\.ya?ml@refs/heads/[\w./-]+"
+)
 _TRUTHY_FALSY = {
     "true": True,
     "1": True,
@@ -79,6 +83,11 @@ class GithubSettings:
     # Secret that Vercel's route adds as `x-edge-token`. Empty turns the check off.
     # The workflow and gateway services get in with `internal_token` instead.
     edge_token: str = field(default="", repr=False)
+    # Whose machine a check runs on: ours (the workflow service) or GitHub's, in the
+    # connected repo itself.
+    app_checks_run_on: str = "server"
+    # The one workflow whose runs may use octo's models and open its pull requests.
+    app_check_workflow: str = APP_CHECK_WORKFLOW
 
     @property
     def auth_mode(self) -> Literal["app", "pat", "none"]:
@@ -199,6 +208,8 @@ class GithubSettings:
             clerk_jwks_url=source.get("CLERK_JWKS_URL", "").strip(),
             clerk_issuer=source.get("CLERK_ISSUER", "").strip(),
             edge_token=source.get("GITHUB_EDGE_TOKEN", "").strip(),
+            app_checks_run_on=source.get("APP_CHECKS_RUN_ON", "").strip().lower() or "server",
+            app_check_workflow=source.get("APP_CHECK_WORKFLOW", "").strip() or APP_CHECK_WORKFLOW,
         )
 
     def validate_for_start(self) -> None:
@@ -244,6 +255,16 @@ class GithubSettings:
             ("postgres://", "postgresql://")
         ):
             raise SettingsError("GITHUB_DATABASE_URL must be a postgresql:// address")
+        if self.app_checks_run_on not in {"server", "github"}:
+            raise SettingsError("APP_CHECKS_RUN_ON must be server or github")
+        if self.app_checks_run_on == "github" and not (has_app and self.internal_token):
+            raise SettingsError(
+                "APP_CHECKS_RUN_ON=github needs the GitHub App and OCTO_INTERNAL_TOKEN"
+            )
+        if _WORKFLOW_REF.fullmatch(self.app_check_workflow) is None:
+            raise SettingsError(
+                "APP_CHECK_WORKFLOW must look like owner/repo/.github/workflows/file.yml@refs/heads/branch"
+            )
         if self.workflow_version not in {"v1", "v2"}:
             raise SettingsError("GITHUB_WORKFLOW_VERSION must be v1 or v2")
         if not math.isfinite(self.poll_interval_s) or self.poll_interval_s < 30:

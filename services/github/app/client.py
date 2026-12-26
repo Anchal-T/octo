@@ -265,6 +265,26 @@ class GithubClient:
             )
         return sha
 
+    async def file_exists(self, path: str) -> bool:
+        """Whether the default branch has this file."""
+        try:
+            await self._request(
+                "GET", f"/repos/{self.repo}/contents/{path}", missing="issue"
+            )
+        except GithubFailure as error:
+            if error.outcome.outcome == "not_found":
+                return False
+            raise
+        return True
+
+    async def dispatch(self, event_type: str, payload: dict[str, Any]) -> None:
+        """Start the workflows in the repo that listen for this event."""
+        await self._request(
+            "POST",
+            f"/repos/{self.repo}/dispatches",
+            json={"event_type": event_type, "client_payload": payload},
+        )
+
     async def download_archive(self, sha: str) -> AsyncIterator[bytes]:
         """The files of one commit as a .tar.gz, without its history."""
         response = await self._request(
