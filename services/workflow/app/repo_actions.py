@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Literal
 
@@ -32,6 +33,11 @@ FIX_ACTION_FORMAT = (
     RAW_ACTION_FORMAT + '\nTo submit, reply {"action": "submit", "summary": "..."} '
     "with no body."
 )
+
+
+# Some models end a raw body with the closing tag of their own tool-call format. It is
+# never meant as part of the command or file, and makes every shell command fail.
+_STRAY_END_TAG = re.compile(r"(?:\s*</(?:parameter|invoke|function|tool_call)>)+\s*\Z")
 
 
 @dataclass(frozen=True)
@@ -142,6 +148,8 @@ def parse_raw_action(
         ))
 
     if action in {"bash", "write_file"}:
+        if _STRAY_END_TAG.search(body):
+            body = _STRAY_END_TAG.sub("\n", body)
         if not newline or (action == "bash" and not body.strip()):
             return ActionParseError(f"{action} requires a raw body after the header", line=2)
         if action == "bash":

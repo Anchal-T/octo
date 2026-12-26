@@ -110,6 +110,7 @@ async def repair(
     """Return the accepted fix, or a sentence on why there is none."""
     sessions = SandboxSessionManager(sandbox)
     notes = ""
+    verify = verify_step(bench, finding, healthy)
     for attempt in range(1, FIX_ATTEMPTS + 1):
         fixed = await run_fixer_step(
             journal=journal,
@@ -133,17 +134,24 @@ async def repair(
             cmd_timeout_s=cmd_timeout_s,
             strict_budget=fixer_cap.strict,
             base_messages=fix_messages(repo, app, finding, proof, notes),
-            verify=verify_step(bench, finding, healthy),
+            verify=verify,
             source="app_check",
         )
         if fixed.retry_outcome is not None:
             raise ModelStopped(fixed.retry_outcome)
+        patch = fixed.patch
         if not fixed.succeeded:
-            return "octo could not make a change that fixes it"
-        review = await _review(journal, run_id, finding, fixed.patch, attempt, tester_cap)
+            # The turns can run out after the edit but before it is submitted.
+            patch = fixed.unfinished_patch
+            tested = patch.strip() and await journal.run_step(
+                f"verify-unfinished:{finding['id']}:{attempt}", verify, last_diff=patch
+            )
+            if not tested or not tested["verified"]:
+                return "octo could not make a change that fixes it"
+        review = await _review(journal, run_id, finding, patch, attempt, tester_cap)
         if review["verdict"] == "approve":
-            files = await journal.run_step(f"files:{finding['id']}:{attempt}", bench.files_after, patch=fixed.patch)
-            return Fix(fixed.patch, review["summary"] or fixed.summary, files)
+            files = await journal.run_step(f"files:{finding['id']}:{attempt}", bench.files_after, patch=patch)
+            return Fix(patch, review["summary"] or fixed.summary, files)
         notes = review["notes"] or review["summary"]
     return f"the reviewer turned the fix down: {notes}"[:400]
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from agentteam_contracts import EventWrite, ModelCallRequest, ModelOutcome, Sampling
@@ -53,7 +53,8 @@ USE_PROMPT = (
     '{"action": "done"}: the goal is reached and checked.\n'
     "Rules: ref is the number in [brackets]. Check that what you entered was really kept, including "
     "every field and file, and again after a reload. Use exact words you typed or that the page "
-    "promises. A missing feature, a design you dislike or a rejected bad input is not a bug."
+    "promises. Report a bug the first time you see it. Don't try the same thing again first: octo "
+    "repeats your steps itself, and a second click can undo the first. A missing feature, a design you dislike or a rejected bad input is not a bug."
 )
 JUDGE_PROMPT = (
     "You decide whether something found while using a web app is a real bug its owner would want fixed. "
@@ -93,9 +94,47 @@ async def ask(
             run_id=run_id, step=step, role=role, messages=messages, sampling=Sampling(), taint=2, source="app_check"
         ),
     )
+    if outcome.outcome == "failed" and outcome.error_code == "invalid_provider_response":
+        # An empty answer, for example when the model used up its limit thinking. It is
+        # one bad reply, so the caller asks again as it does for any unreadable one.
+        return None
     if outcome.outcome != "completed":
         raise ModelStopped(outcome)
     return _decode_json_object(outcome.text)
+
+
+@dataclass
+class Controls:
+    """What octo saw it could use in the app, and what it did use."""
+
+    seen: dict[tuple[str, str], str] = field(default_factory=dict)
+    used: set[tuple[str, str]] = field(default_factory=set)
+
+    @staticmethod
+    def _key(role: str, selector: str) -> tuple[str, str]:
+        # One checkbox in a list is like the next; so are the buttons of numbered rows.
+        return role, "" if role in {"checkbox", "radio"} else re.sub(r"\d+", "N", selector)
+
+    def look(self, page: dict[str, Any]) -> None:
+        for item in page["elements"]:
+            if item["role"] != "link" and not item.get("disabled"):
+                self.seen.setdefault(self._key(item["role"], item["selector"]), f"{item['role']} “{item.get('name', '')}”")
+
+    def use(self, page: dict[str, Any], step: dict[str, Any]) -> None:
+        for item in page["elements"]:
+            if item["selector"] == step.get("selector"):
+                self.used.add(self._key(item["role"], item["selector"]))
+
+    def leftover_goal(self) -> str | None:
+        """One more goal for what no goal touched, such as controls that only appear
+        once there is something in the app."""
+        left = [name for key, name in self.seen.items() if key not in self.used][:5]
+        if not left:
+            return None
+        return (
+            f"Try what nobody has used yet: {', '.join(left)}. First add what is needed for it to "
+            "appear, use it for what it is meant for, then reload and check that its effect was kept"
+        )
 
 
 async def record(journal: StepJournal, run_id: str, name: str, kind: str, payload: dict[str, Any]) -> None:
@@ -262,7 +301,8 @@ def survey_findings(survey: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 async def try_goal(
-    journal: StepJournal, bench: AppBench, run_id: str, number: int, goal: str, *, turns: int, cap: Cap
+    journal: StepJournal, bench: AppBench, run_id: str, number: int, goal: str, *, turns: int, cap: Cap,
+    controls: Controls,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]] | None]:
     """Use the app towards one goal. Returns what broke and, if it worked, the steps."""
     name = f"goal:{number}"
@@ -270,6 +310,7 @@ async def try_goal(
     page = await journal.run_step(f"{name}:start", bench.perform, trail=[], step=start)
     if "lost" in page or not page["done"]:
         return [], None
+    controls.look(page)
     trail = [start]
     note = ""
     checked = 0
@@ -326,6 +367,9 @@ async def try_goal(
         after = await journal.run_step(f"{name}:step:{turn}", bench.perform, trail=trail, step=step)
         if "lost" in after:
             return crashes, None
+        if after["done"]:
+            controls.use(page, step)
+        controls.look(after)
         page = after
         if not after["done"]:
             note = f"“{describe_step(step)}” did not work: {after['error']}"

@@ -283,6 +283,8 @@ class ReproStepResult:
 class FixStepResult:
     succeeded: bool
     patch: str = ""
+    # The change so far when the turns ran out. Nothing has shown that it works.
+    unfinished_patch: str = ""
     files: list[str] | None = None
     summary: str = ""
     failure_reason: str | None = None
@@ -2131,6 +2133,7 @@ async def run_fixer_step(
         return FixStepResult(
             succeeded=False,
             failure_reason="fix_not_established",
+            unfinished_patch=last_diff,
             event_ids=tuple(event_ids),
             tokens_in=tokens_in,
             tokens_out=tokens_out,

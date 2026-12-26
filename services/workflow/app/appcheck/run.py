@@ -14,6 +14,7 @@ from .bench import EVENT_CHECKS, REPLAYS, AppBench, describe_check, describe_ste
 from .explore import (
     FOUND_LIMIT,
     Cap,
+    Controls,
     ModelStopped,
     judge,
     plan_goals,
@@ -93,14 +94,28 @@ async def run_app_check(
             journal, run_id, app, survey, limit=max(limits.goals, len(app["flows"])), cap=limits.reproducer_cap
         )
         found = survey_findings(survey)
-        for number, goal in enumerate(planned):
+        controls = Controls()
+
+        async def pursue(goal: str) -> None:
             goals.append(goal)
             broken, worked = await try_goal(
-                journal, bench, run_id, number, goal, turns=limits.turns, cap=limits.reproducer_cap
+                journal, bench, run_id, len(goals) - 1, goal, turns=limits.turns, cap=limits.reproducer_cap,
+                controls=controls,
             )
-            found += broken
+            found.extend(broken)
             if worked:
                 healthy.append(worked)
+
+        try:
+            for goal in planned:
+                await pursue(goal)
+            leftover = controls.leftover_goal()
+            if leftover:
+                await pursue(leftover)
+        except ModelStopped as stopped:
+            # A bug that was already found is still worth confirming and fixing.
+            if stopped.outcome.outcome != "failed" or not found:
+                raise
 
         on_stage("confirming")
         found = list({item["id"]: item for item in reversed(found)}.values())

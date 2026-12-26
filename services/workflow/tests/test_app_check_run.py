@@ -11,10 +11,16 @@ import pytest
 from services.workflow.app import app_check_run
 from services.workflow.app.app_check_run import unpack
 from services.workflow.app.appcheck.bench import AppBench, git
-from services.workflow.app.appcheck.explore import Cap, fingerprint, use_messages
+from services.workflow.app.appcheck.explore import (
+    Cap,
+    Controls,
+    fingerprint,
+    use_messages,
+)
 from services.workflow.app.appcheck.local import LocalJournal
 from services.workflow.app.appcheck.run import Limits, run_app_check
 from services.workflow.app.main import app
+from services.workflow.app.repo_actions import parse_raw_action
 from services.workflow.app.sandbox import LocalGitSandbox
 from services.workflow.tests.app_check_fakes import Answers, FakeApp, outcome
 
@@ -83,6 +89,29 @@ def test_a_fix_that_does_not_fix_it_is_never_offered(tmp_path):
     assert opened == []
 
 
+def test_a_change_that_was_never_submitted_is_still_tested(tmp_path):
+    looking = {f"fix:{turn}": '{"action":"bash"}\ncat app.txt' for turn in range(1, 3)}
+    result, _, opened = check(tmp_path, {**ADD_A_NOTE, **LOST, **FIX, **looking}, limits=Limits(goals=1, fix_turns=3))
+    assert result.findings[0].status == "fixed"
+    assert opened[0][1].files == [{"path": "app.txt", "content": "keep\n"}]
+
+
+def test_an_unsubmitted_change_that_does_not_help_is_not_offered(tmp_path):
+    wrong = {**FIX, "fix:0": '{"action":"bash"}\necho nothing > app.txt'}
+    wrong |= {f"fix:{turn}": '{"action":"bash"}\ncat app.txt' for turn in range(1, 3)}
+    result, _, opened = check(tmp_path, {**ADD_A_NOTE, **LOST, **wrong}, limits=Limits(goals=1, fix_turns=3))
+    assert result.findings[0].status == "confirmed"
+    assert opened == []
+
+
+def test_a_models_leftover_tool_tag_is_not_part_of_the_command():
+    bash = parse_raw_action('{"action": "bash"}\ncat app.py</parameter>', reproducer=False)
+    assert bash.command.strip() == "cat app.py"
+    kept = 'print("</parameter> in the middle")\n'
+    write = parse_raw_action('{"action": "write_file", "path": "a.py"}\n' + kept, reproducer=False)
+    assert write.content == kept
+
+
 def test_what_happens_only_sometimes_is_not_called_a_bug(tmp_path):
     # Starts 1 to 3 look around and try the goal. 4 to 6 try to confirm it.
     result, _, opened = check(tmp_path, {**ADD_A_NOTE, **LOST}, app="flaky")
@@ -126,6 +155,54 @@ def test_a_quota_stop_keeps_what_was_found(tmp_path):
     result, _, _ = check(tmp_path, {**ADD_A_NOTE, "goal:0:turn:2": stop})
     assert (result.status, result.retry_at) == ("quota_exhausted", retry_at)
     assert result.goals_tried == ["Add a note and check it stays"]
+
+
+def test_one_empty_model_reply_does_not_end_the_check(tmp_path):
+    empty = outcome("failed", error_code="invalid_provider_response", reason="empty")
+    later = {"goal:0:turn:4": LOST["goal:0:turn:3"], "goal:0:turn:3": empty}
+    result, _, _ = check(tmp_path, {**ADD_A_NOTE, **LOST, **FIX, **later})
+    assert (result.status, result.findings[0].status) == ("completed", "fixed")
+
+
+def test_a_bug_already_found_survives_a_model_that_stops_while_looking(tmp_path):
+    answers = {
+        **ADD_A_NOTE, **LOST, **FIX,
+        "plan:0": {"goals": ["Add a note and check it stays", "Add two notes"]},
+        "goal:1:turn:0": outcome("failed", error_code="blocked", reason="stopped"),
+    }
+    result, _, opened = check(tmp_path, answers, limits=Limits(goals=2))
+    assert (result.status, result.findings[0].status) == ("completed", "fixed")
+    assert len(opened) == 1
+
+
+def test_what_no_goal_touched_becomes_one_more_goal(tmp_path):
+    answers = {
+        "plan:0": {"goals": ["Look at the page"]},
+        "goal:0:turn:0": {"action": "fill", "ref": 1, "value": "milk"},
+        "goal:0:turn:1": {"action": "done"},
+        "goal:1:turn:0": {"action": "done"},
+    }
+    result, _, _ = check(tmp_path, answers)
+    assert len(result.goals_tried) == 2
+    assert "button “add”" in result.goals_tried[1]
+    assert "note" not in result.goals_tried[1]
+
+
+def test_rows_of_the_same_control_count_once():
+    def row(number):
+        return [
+            {"role": "checkbox", "name": f"task {number}", "selector": f"li:nth-of-type({number}) > input"},
+            {"role": "button", "name": "delete", "selector": f"li:nth-of-type({number}) > button"},
+            {"role": "link", "name": "home", "selector": "a"},
+        ]
+
+    page = {"elements": row(1) + row(2)}
+    controls = Controls()
+    controls.look(page)
+    assert controls.leftover_goal().count("“") == 2
+    controls.use(page, {"action": "click", "selector": "li:nth-of-type(2) > input"})
+    controls.use(page, {"action": "click", "selector": "li:nth-of-type(1) > button"})
+    assert controls.leftover_goal() is None
 
 
 def test_an_app_that_does_not_start_says_why(tmp_path):
