@@ -363,4 +363,4 @@ async function start(): Promise<void> {
   }
 }
 
-void start();
+if (!document.documentElement.dataset.example) void start();

@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import logging
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
@@ -277,6 +278,51 @@ class GithubClient:
             raise
         return True
 
+    async def read_file(self, path: str, *, max_bytes: int = 100_000) -> str | None:
+        """A file on the default branch, or None without it. Empty when it is too big to read."""
+        try:
+            response = await self._request(
+                "GET", f"/repos/{self.repo}/contents/{path}", missing="issue"
+            )
+        except GithubFailure as error:
+            if error.outcome.outcome == "not_found":
+                return None
+            raise
+        item = self._json(response)
+        if not isinstance(item.get("content"), str) or len(item["content"]) > 2 * max_bytes:
+            return ""
+        try:
+            return base64.b64decode(item["content"]).decode("utf-8", errors="replace")[:max_bytes]
+        except ValueError:
+            return ""
+
+    async def list_commit_comments(self, sha: str) -> list[GithubComment]:
+        response = await self._request(
+            "GET",
+            f"/repos/{self.repo}/commits/{sha}/comments",
+            params={"per_page": GITHUB_PAGE_SIZE},
+            missing="issue",
+        )
+        return [
+            GithubComment(
+                id=item["id"],
+                body=item.get("body") or "",
+                author_login=(item.get("user") or {}).get("login", ""),
+                created_at=item["created_at"],
+            )
+            for item in self._json_list(response)
+        ]
+
+    async def post_commit_comment(self, sha: str, body: str) -> int:
+        response = await self._request(
+            "POST",
+            f"/repos/{self.repo}/commits/{sha}/comments",
+            json={"body": body},
+            missing="issue",
+            retry_ambiguous=False,
+        )
+        return self._json(response)["id"]
+
     async def dispatch(self, event_type: str, payload: dict[str, Any]) -> None:
         """Start the workflows in the repo that listen for this event."""
         await self._request(
@@ -357,11 +403,17 @@ class GithubClient:
         )
         return self._json(response)["sha"]
 
-    async def _commit_tree(self, sha: str) -> str:
+    async def _git_commit(self, sha: str) -> dict[str, Any]:
         response = await self._request(
             "GET", f"/repos/{self.repo}/git/commits/{sha}", missing="issue"
         )
-        return self._json(response)["tree"]["sha"]
+        return self._json(response)
+
+    async def _commit_tree(self, sha: str) -> str:
+        return (await self._git_commit(sha))["tree"]["sha"]
+
+    async def commit_parents(self, sha: str) -> list[str]:
+        return [parent["sha"] for parent in (await self._git_commit(sha)).get("parents", [])]
 
     async def _tree_entries(self, sha: str) -> list[dict[str, Any]]:
         response = await self._request(

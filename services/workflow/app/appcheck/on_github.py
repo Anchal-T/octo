@@ -2,7 +2,11 @@
 
     python -m services.workflow.app.appcheck.on_github path/to/app
 
-`.github/workflows/app-check.yml` calls this. The app is built and used here. The
+`.github/workflows/app-check.yml` calls this. A check that someone asked octo for comes
+with its id and looks for what works and what doesn't. A push or a pull request comes
+with none: octo's backend is asked for one, and what is known to work is done again.
+
+The app is built and used here. The
 models and the pull request are reached through octo's backend, which knows this run
 by the identity token GitHub signs for it. There is no other credential on this machine.
 
@@ -15,6 +19,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import contextlib
 import os
 import queue
 import re
@@ -24,6 +29,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -39,9 +45,10 @@ from agentteam_contracts import (
     ModelCallRequest,
     ModelOutcome,
 )
+from agentteam_contracts.app_check import RUN_ID_PATTERN
 
 from ..sandbox import DockerSandbox
-from .bench import AppBench, git
+from .bench import AppBench, PatchError, git
 from .launch import TOOLS_IMAGE
 from .local import MAX_WAIT_S, LocalJournal, copy_source
 from .offer import pull_request
@@ -65,6 +72,15 @@ def say(line: str) -> None:
 class BackendError(RuntimeError):
     """octo's backend refused, or stayed away. The message is safe to print."""
 
+    status: int | None = None
+
+
+def not_asked(request: ModelCallRequest, code: str, reason: str) -> ModelOutcome:
+    return ModelOutcome(
+        outcome="failed", request_id="not-sent", decided_at=datetime.now(UTC), model_pinned="none",
+        run_id=request.run_id, step=request.step, error_code=code, reason=reason,
+    )
+
 
 class Backend:
     def __init__(
@@ -78,7 +94,8 @@ class Backend:
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._run = f"{base_url.rstrip('/')}/v1/runner/{run_id}"
+        self.run_id = run_id  # empty until `open` gives one
+        self._runner = f"{base_url.rstrip('/')}/v1/runner"
         self._http = http
         self._token_url = token_url
         self._token_secret = token_secret
@@ -101,23 +118,38 @@ class Backend:
     def _send(self, method: str, path: str, body: Any = None, *, timeout: float = 90,
               waits: tuple[float, ...] = RETRY_WAITS_S) -> httpx.Response:
         """Every route may be asked twice: each call names what it is about."""
+        url = f"{self._runner}/{path}" if path == "open" else f"{self._runner}/{self.run_id}/{path}"
         problem = ""
         for wait in (*waits, None):
             try:
                 response = self._http.request(
-                    method, f"{self._run}/{path}", json=body, timeout=timeout,
+                    method, url, json=body, timeout=timeout,
                     headers={"Authorization": f"Bearer {self._identity()}"},
                 )
                 if response.is_success:
                     return response
                 problem = f"octo's backend answered {response.status_code} to {path.partition('/')[0]}"
                 if response.status_code < 500:
-                    raise BackendError(problem)
+                    refused = BackendError(problem)
+                    refused.status = response.status_code
+                    raise refused
             except httpx.HTTPError as error:
                 problem = f"octo's backend could not be reached ({type(error).__name__})"
             if wait is not None:
                 self._sleep(wait)
         raise BackendError(problem)
+
+    def open(self) -> AppCheckStart | None:
+        """The check for this push or pull request. None: there is nothing to do again."""
+        answer = self._send("POST", "open")
+        if answer.status_code == 204:
+            return None
+        start = AppCheckStart.model_validate(answer.json())
+        # It goes into addresses and folder names.
+        if re.fullmatch(RUN_ID_PATTERN, start.run_id) is None:
+            raise BackendError("octo's backend sent something that is not a check id")
+        self.run_id = start.run_id
+        return start
 
     def start(self) -> AppCheckStart:
         return AppCheckStart.model_validate(self._send("POST", "start").json())
@@ -130,7 +162,13 @@ class Backend:
         self._send("POST", "activity", body, timeout=20, waits=(2.0,))
 
     def call_model(self, request: ModelCallRequest) -> ModelOutcome:
-        answer = self._send("POST", "model", request.model_dump(mode="json"), timeout=MODEL_TIMEOUT_S)
+        try:
+            answer = self._send("POST", "model", request.model_dump(mode="json"), timeout=MODEL_TIMEOUT_S)
+        except BackendError as error:
+            if error.status != 429:
+                raise
+            # Used up: what is known without a model is still worth telling.
+            return not_asked(request, "models_used_up", "the model calls for today or for this check are used up")
         return ModelOutcome.model_validate(answer.json())
 
     def offer(self, finding_id: str) -> dict[str, Any] | None:
@@ -199,11 +237,15 @@ class StorySender:
 class GithubJournal(LocalJournal):
     """Asks the models without holding up the rest of the check."""
 
-    def __init__(self, backend: Backend, story: Story) -> None:
+    def __init__(self, backend: Backend, story: Story, *, may_ask_models: bool = True) -> None:
         super().__init__(backend.call_model, lambda _line: None)
         self.story = story
+        self.may_ask_models = may_ask_models
 
     async def call_model(self, name: str, request: ModelCallRequest) -> tuple[ModelOutcome, str]:
+        if not self.may_ask_models:
+            say(f"did not ask the {request.role}: this check may not use a model")
+            return not_asked(request, "models_not_allowed", "this check may not ask a model"), ""
         started = time.monotonic()
         answered = await super().call_model(name, request)
         say(f"asked the {request.role}: {answered[0].outcome}")
@@ -217,16 +259,26 @@ class GithubJournal(LocalJournal):
         return result
 
 
+def _head(folder: Path) -> str:
+    # On a pull request this is GitHub's merge of the branch into the one it is for.
+    return git(folder.resolve(), "-c", "safe.directory=*", "rev-parse", "HEAD").strip()
+
+
 async def check(folder: Path, backend: Backend, *, launcher: Callable[..., Any] | None = None,
-                sandbox: Callable[[AppBench, str], Any] | None = None, limits: Limits | None = None) -> AppCheckResult:
-    start = backend.start()
-    base_commit = git(folder.resolve(), "-c", "safe.directory=*", "rev-parse", "HEAD").strip()
-    bench = AppBench(
-        f"octo-{start.run_id}",
-        Path(tempfile.mkdtemp(prefix="octo-check-")),
-        partial(copy_source, folder.resolve()),
-        **({"launcher": launcher} if launcher else {}),
-    )
+                sandbox: Callable[[AppBench, str], Any] | None = None, limits: Limits | None = None,
+                start: AppCheckStart | None = None) -> AppCheckResult:
+    """`start` is given for a check that was opened here; one that was asked for begins now."""
+    start = start or backend.start()
+    folder = folder.resolve()
+    base_commit = _head(folder)
+
+    def new_bench(name: str, source: Callable[[Path], None]) -> AppBench:
+        return AppBench(
+            name, Path(tempfile.mkdtemp(prefix="octo-check-")), source,
+            **({"launcher": launcher} if launcher else {}),
+        )
+
+    bench = new_bench(f"octo-{start.run_id}", partial(copy_source, folder))
 
     def on_stage(stage: str) -> None:
         say(f"== {stage}")
@@ -234,6 +286,8 @@ async def check(folder: Path, backend: Backend, *, launcher: Callable[..., Any] 
             backend.stage(stage)
 
     async def open_pr(finding: dict[str, Any], fix: Fix, body: str) -> dict[str, Any]:
+        if start.kind == "repeat" and start.pull_request is not None:
+            return {"reason": "octo only comments on a pull request"}
         request = pull_request(
             start.run_id, finding, fix, body, base_commit=base_commit, base_branch=start.default_branch
         )
@@ -257,10 +311,26 @@ async def check(folder: Path, backend: Backend, *, launcher: Callable[..., Any] 
     sender = StorySender(backend.activity)
     story = Story(sender.tell)
     try:
-        return await run_app_check(
-            journal=GithubJournal(backend, story), bench=bench, sandbox=new_sandbox, run_id=start.run_id,
-            repo=start.repo, flows=start.flows, limits=limits or Limits(), open_pr=open_pr,
-            find_offer=find_offer, on_stage=on_stage, story=story,
+        options: dict[str, Any] = {
+            "journal": GithubJournal(backend, story, may_ask_models=start.may_ask_models), "bench": bench,
+            "sandbox": new_sandbox, "run_id": start.run_id, "repo": start.repo, "commit": base_commit,
+            "limits": limits or Limits(), "open_pr": open_pr, "find_offer": find_offer, "on_stage": on_stage,
+            "story": story,
+        }
+        if start.kind == "explore":
+            return await run_app_check(**options, flows=start.flows, known=start.journeys)
+        from .history import History
+        from .repeat import run_app_repeat
+
+        history = History(folder)
+
+        def bench_at(sha: str) -> AppBench:
+            """The app as it was at another commit. The one who asked closes it."""
+            return new_bench(f"octo-{start.run_id}-{sha[:8]}", partial(history.export, sha))
+
+        return await run_app_repeat(
+            **options, bench_at=bench_at, history=history, journeys=start.journeys,
+            pull_request=start.pull_request, may_ask_models=start.may_ask_models,
         )
     finally:
         await asyncio.to_thread(sender.close)
@@ -275,6 +345,12 @@ def run(folder: Path, run_id: str, backend: Backend, **options: Any) -> int:
         where = "".join(traceback.format_tb(error.__traceback__))
         say(f"octo stopped: {error if isinstance(error, BackendError) else type(error).__name__}\n{where}")
         result = AppCheckResult(run_id=run_id, repo="", status="failed", reason="octo hit a problem of its own")
+        start = options.get("start")
+        if start and start.kind == "repeat":
+            commit = None
+            with contextlib.suppress(PatchError, OSError):
+                commit = _head(folder)
+            result = result.model_copy(update={"kind": "repeat", "commit": commit})
     try:
         backend.finish(result)
     except (BackendError, httpx.HTTPError) as error:
@@ -294,12 +370,14 @@ def main() -> int:
         name: os.environ.pop(name, "")
         for name in ("OCTO_RUN_ID", "OCTO_BACKEND", "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN")
     }
-    missing = [name for name, value in settings.items() if not value]
+    # A push or a pull request names no check, so one is asked for.
+    opens = not settings["OCTO_RUN_ID"] and os.environ.get("GITHUB_EVENT_NAME") in {"push", "pull_request"}
+    missing = [name for name, value in settings.items() if not value and not (opens and name == "OCTO_RUN_ID")]
     if missing:
         say(f"not set: {', '.join(missing)}")
         return 2
     run_id = settings["OCTO_RUN_ID"]
-    if re.fullmatch(r"[a-z0-9][a-z0-9-]{2,39}", run_id) is None:
+    if not opens and re.fullmatch(RUN_ID_PATTERN, run_id) is None:
         say("OCTO_RUN_ID is not a check id")
         return 2
     with httpx.Client() as http:
@@ -308,7 +386,17 @@ def main() -> int:
             token_url=settings["ACTIONS_ID_TOKEN_REQUEST_URL"],
             token_secret=settings["ACTIONS_ID_TOKEN_REQUEST_TOKEN"],
         )
-        return run(folder, run_id, backend)
+        if not opens:
+            return run(folder, run_id, backend)
+        try:
+            start = backend.open()
+        except Exception as error:  # noqa: BLE001 - there is no check yet, so nobody else to tell
+            say(f"octo could not begin: {error if isinstance(error, BackendError) else type(error).__name__}")
+            return 1
+        if start is None:
+            say("nothing to repeat")
+            return 0
+        return run(folder, start.run_id, backend, start=start)
 
 
 if __name__ == "__main__":

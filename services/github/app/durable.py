@@ -51,6 +51,8 @@ TABLES: dict[str, tuple[str, ...]] = {
     "user_repo_connections": ("clerk_user_id",),
     "app_checks": ("run_id",),
     "app_check_run": ("run_id",),
+    "app_journey": ("repo_id", "journey_id"),
+    "app_journey_result": ("repo_id", "commit_sha", "journey_id"),
 }
 MIGRATIONS = Path(__file__).with_name("migrations")
 _MIGRATION_LOCK = 7_301_226  # any fixed number; it names this service's lock
@@ -211,13 +213,19 @@ class DurableCopy:
 
     # -- stories: written whole and read on demand, outside the row by row copy ---
 
-    def save_story(self, repo_id: int, rows: list[Row]) -> None:
-        """Replace what is saved for this repo with the story of its latest check."""
+    def save_story(self, repo_id: int, run_id: str, rows: list[Row]) -> None:
+        """Replace the saved story of the repo's latest check of the same kind.
+
+        The kind is the first letter of the run id: `r` explores, `p` repeats.
+        """
         try:
             with self._open() as connection, connection.transaction():
                 if not self._still_ours(connection):
                     raise StaleWriter("another process has taken over the github database")
-                connection.execute("DELETE FROM github.app_check_event WHERE repo_id = %s", (repo_id,))
+                connection.execute(
+                    "DELETE FROM github.app_check_event WHERE repo_id = %s AND left(run_id, 1) = %s",
+                    (repo_id, run_id[:1]),
+                )
                 with connection.cursor() as cursor:
                     cursor.executemany(
                         "INSERT INTO github.app_check_event (run_id, repo_id, seq, event_json, jpeg) "

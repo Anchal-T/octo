@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from agentteam_contracts import AppCheckResult, AppFinding
+from agentteam_contracts import AppCheckResult, AppFinding, AppJourney
+from agentteam_contracts.app_check import MAX_JOURNEYS
+from pydantic import ValidationError
 
 from ..roles import StepJournal
 from ..sandbox import Sandbox
@@ -21,6 +25,7 @@ from .explore import (
     plan_goals,
     press_idle,
     record,
+    shorten,
     survey_findings,
     try_goal,
 )
@@ -59,6 +64,42 @@ def _public(finding: dict[str, Any], status: str, **extra: Any) -> AppFinding:
     )
 
 
+def goal_name(goal: str) -> str:
+    """A goal as it is shown and remembered."""
+    return shorten(goal.partition(". First add what")[0], 300)
+
+
+def journey_id(steps: list[dict[str, Any]], checks: list[dict[str, Any]]) -> str:
+    """The same path found twice is one journey, whatever was typed along the way."""
+    done = [
+        [step["action"], step.get("selector"), step.get("path"), step.get("key"), step.get("check", {}).get("kind")]
+        for step in steps
+    ]
+    return hashlib.sha256(json.dumps([done, [check["kind"] for check in checks]]).encode()).hexdigest()[:16]
+
+
+def journey_from(goal: str, steps: list[dict[str, Any]], checks: list[dict[str, Any]],
+                 worked_at: str | None, name: str = "") -> AppJourney | None:
+    """None if it does not fit what octo can remember."""
+    try:
+        return AppJourney(
+            id=journey_id(steps, checks), name=name or shorten(goal_name(goal), 60), goal=goal_name(goal), steps=steps, checks=checks,
+            told=[shorten(describe_step(step), 300) for step in steps], worked_at=worked_at,
+        )
+    except ValidationError:
+        return None
+
+
+def _cured_name(finding: dict[str, Any], names: dict[str, str]) -> str:
+    """What people do once this bug is fixed."""
+    last = finding["steps"][-1]
+    if finding["checks"][0]["kind"] == IDLE:
+        return shorten(f"Use “{last['name']}”", 60)
+    if finding["goal"] == "Look around" and last["action"] == "goto":
+        return shorten(f"Open {last['path']}", 60)
+    return names.get(finding["goal"], "")
+
+
 async def run_app_check(
     *,
     journal: StepJournal,
@@ -72,23 +113,55 @@ async def run_app_check(
     find_offer: FindOffer | None = None,
     on_stage: Callable[[str], None] = lambda _stage: None,
     story: Story | None = None,
+    known: list[AppJourney] | None = None,
+    commit: str | None = None,
 ) -> AppCheckResult:
     story = story or Story()
     findings: list[AppFinding] = []
     goals: list[str] = []
     healthy: list[list[dict[str, Any]]] = []
+    proven: list[tuple[str, list[dict[str, Any]]]] = []  # goals that worked while being tried
+    guards: list[list[dict[str, Any]]] = []  # what works from an empty app, every time
+    journeys = {item.id: item for item in (known or [])[:MAX_JOURNEYS]}
+    names = {item.goal: item.name for item in journeys.values() if item.name}
     pages = 0
+    replayed = 0
 
     def result(status: str, reason: str | None = None, **extra: Any) -> AppCheckResult:
         return AppCheckResult(
             run_id=run_id, repo=repo, status=status, reason=reason, pages_seen=pages,
-            goals_tried=goals, flows_working=len(healthy), findings=findings, **extra,
+            goals_tried=goals, flows_working=len(healthy), findings=findings, commit=commit,
+            journeys=list(journeys.values())[:MAX_JOURNEYS], **extra,
         )
+
+    def remember(journey: AppJourney | None) -> None:
+        if journey and (journey.id in journeys or len(journeys) < MAX_JOURNEYS):
+            journeys[journey.id] = journey
+
+    async def prove() -> None:
+        """A path only counts, and only guards a fix, if it works again from an empty app."""
+        nonlocal replayed
+        while proven:
+            goal, flow = proven.pop(0)
+            number, replayed = replayed, replayed + 1
+            again = await journal.run_step(f"guard:{number}", bench.replay, steps=flow, checks=[])
+            if not again.get("ok"):
+                continue
+            guards.append(flow)
+            journey = journey_from(goal, flow, [], commit, names.get(goal, "")) if commit else None
+            if journey:
+                # The same thing may have been done another way before, and no longer is.
+                for old in [item for item in journeys.values() if item.goal == journey.goal and item.id in failing]:
+                    del journeys[old.id]
+                remember(journeys.get(journey.id, journey).model_copy(
+                    update={"worked_at": commit, "broken": False, "suspects": [], "finding_id": None}
+                ))
 
     async def enter(stage: str) -> None:
         on_stage(stage)
         await story.add("stage", stage)
 
+    failing: set[str] = set()  # known journeys that stopped working
     try:
         await enter("starting_app")
         app = await journal.run_step("prepare", bench.prepare)
@@ -101,8 +174,33 @@ async def run_app_check(
         survey = await journal.run_step("survey", bench.survey)
         pages = len(survey["pages"])
         await story.add("step", f"looked around: opened {pages} page{'' if pages == 1 else 's'}", photo=bench.picture)
+        covered: list[str] = []
+        again: list[str] = []
+        for journey in list(journeys.values()):
+            tried_again = await journal.run_step(
+                f"known:{journey.id}", bench.replay, steps=journey.steps, checks=journey.checks
+            )
+            if tried_again.get("ok"):
+                covered.append(journey.goal)
+                # The checks are done as steps, so that it can guard a fix.
+                trail = [*journey.steps, *({"action": "check", "check": check} for check in journey.checks)]
+                healthy.append(trail)
+                guards.append(trail)
+                if commit:
+                    remember(journey.model_copy(
+                        update={"worked_at": commit, "broken": False, "suspects": [], "finding_id": None}
+                    ))
+            elif "lost" not in tried_again and journey.worked_at:
+                failing.add(journey.id)
+                again.append(journey.goal)
+        if known:
+            await story.add("step", f"did again what worked before: {len(covered)} of {len(journeys)} still work")
+        # Owner flows that are already known to work need no model. What stopped working goes first.
+        limit = max(limits.goals, len(app["flows"]))
+        app["flows"] = list(dict.fromkeys([*again, *(flow for flow in app["flows"] if goal_name(flow) not in covered)]))
         planned = await plan_goals(
-            journal, run_id, app, survey, limit=max(limits.goals, len(app["flows"])), cap=limits.reproducer_cap
+            journal, run_id, app, survey, limit=limit, cap=limits.reproducer_cap, covered=covered,
+            names=names,
         )
         found = survey_findings(survey)
         controls = Controls()
@@ -128,6 +226,7 @@ async def run_app_check(
             found.extend(broken)
             if worked:
                 healthy.append(worked)
+                proven.append((goal, worked))
 
         try:
             for goal in planned:
@@ -143,6 +242,7 @@ async def run_app_check(
                 raise
 
         await enter("confirming")
+        await prove()
         found = list({item["id"]: item for item in reversed(found)}.values())
         found.sort(key=lambda item: (_ORDER[item["checks"][0]["kind"]], item["id"]))
         confirmed: list[tuple[dict[str, Any], dict[str, Any], str]] = []
@@ -173,13 +273,6 @@ async def run_app_check(
                 findings.append(_public(finding, "unfinished", reason=reason, question=question))
             else:
                 findings.append(_public(finding, "not_a_bug", reason=reason))
-        # A flow only guards a fix if it works from an empty app every time.
-        guards = []
-        for number, flow in enumerate(healthy if confirmed else []):
-            again = await journal.run_step(f"guard:{number}", bench.replay, steps=flow, checks=[])
-            if again.get("ok"):
-                guards.append(flow)
-
         await enter("fixing")
         tried = 0
         offered: list[tuple[str, str]] = []
@@ -224,8 +317,17 @@ async def run_app_check(
                 continue
             offered.append((finding["title"], fix.patch))
             opened = await open_pr(finding, fix, pr_body(run_id, finding, proof, fix, guards))
+            if opened.get("pr_number"):
+                # Not working yet: it will once the offer is merged. A path that used to work
+                # keeps the commit it worked on.
+                offer = journey_from(
+                    finding["goal"], finding["steps"], finding["checks"], None, _cured_name(finding, names)
+                )
+                if offer and offer.id not in journeys:
+                    remember(offer)
             findings.append(_public(finding, "fixed", **{"reason": fix.summary, "patch": fix.patch[:200_000], **opened}))
     except ModelStopped as stopped:
+        await prove()  # needs no model, and what works is worth remembering
         outcome = stopped.outcome
         status = outcome.outcome if outcome.outcome in {"quota_exhausted", "throttled"} else "failed"
         return result(status, f"the model stopped answering ({outcome.outcome})", retry_at=outcome.retry_at)
@@ -233,27 +335,33 @@ async def run_app_check(
     return result("completed")
 
 
-def pr_body(run_id: str, finding: dict[str, Any], proof: dict[str, Any], fix: Fix, guards: list[Any]) -> str:
-    def plain(text: str) -> str:
-        # The app and the model wrote these, so no markup, links or @mentions.
-        return "`" + " ".join(text.split()).replace("`", "'") + "`" if text else ""
+def plain(text: str) -> str:
+    """The app, the model and commit authors wrote these, so no markup, links or @mentions."""
+    return "`" + " ".join(text.split()).replace("`", "'") + "`" if text else ""
 
+
+def pr_body(run_id: str, finding: dict[str, Any], proof: dict[str, Any], fix: Fix, guards: list[Any],
+            since: str = "") -> str:
+    """`since` says which commit broke it, for something that used to work."""
     steps = "\n".join(f"{number}. {plain(describe_step(step))}" for number, step in enumerate(finding["steps"], 1))
     checks = " and ".join(describe_check(check) for check in finding["checks"])
     others = "1 other thing octo did in the app still works" if len(guards) == 1 else f"{len(guards)} other things octo did in the app still work"
     kept = f"- {others}\n" if guards else ""
+    after = f"the same steps work, and {plain(checks)}" if checks else "the same steps all work"
     how = (
-        "" if finding["checks"][0]["kind"] in EVENT_CHECKS
+        # For something that used to work, what the app should do is not a guess.
+        "" if since or not finding["checks"] or finding["checks"][0]["kind"] in EVENT_CHECKS
         else "- What the app should show is octo's judgement, so check that you agree\n"
     )
     return (
         "octo used this app and found something that doesn't work. No one reported it.\n\n"
+        + (f"{since}\n\n" if since else "") +
         f"**What octo did**\n\n{steps}\n\n"
         f"**Expected:** {plain(finding['expected'])}\n\n**What happened:** {plain(finding['actual'])}\n\n"
         f"**The fix:** {plain(fix.summary)}\n\n"
         "**Proof**\n\n"
         f"- Before: failed {REPLAYS} out of {REPLAYS} times, each on a fresh copy of the app ({plain(proof['error'])})\n"
-        f"- After: the same steps work, and {plain(checks)}\n{kept}{how}"
+        f"- After: {after}\n{kept}{how}"
         + ("- The production build was tried too, not only the development server\n" if fix.built else "")
         + "- octo did not run this project's own tests\n\n"
         f"Nothing changes until you merge this. Run `{run_id}`."

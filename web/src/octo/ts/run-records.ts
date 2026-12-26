@@ -234,6 +234,8 @@ export class Timeline {
 export const STAGE_TITLES: Record<string, string> = {
   starting_app: 'Start your app',
   using_app: 'Use it',
+  repeating: 'Doing what people do again',
+  searching: 'Finding the commit that broke it',
   confirming: 'Make sure',
   fixing: 'Fix it',
 };

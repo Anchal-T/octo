@@ -157,7 +157,7 @@ def test_store_adds_the_connection_table_to_an_existing_v3_database(tmp_path):
         "repo_full_name",
         "created_at",
     ]
-    assert version == 4
+    assert version == 5
     assert get_connection(store, "user_1") is not None
 
 

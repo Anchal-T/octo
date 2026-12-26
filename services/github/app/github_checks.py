@@ -11,7 +11,12 @@ public, so no secret is ever put in the repo:
 
 The token is checked on every request, so nothing has to be stored for it. It proves
 that octo's code is asking: only runs of `app_check_workflow` on a machine of GitHub's
-are let in, and only for the check that octo itself started for that repo.
+are let in, and only for the check of that repo.
+
+A check of kind `explore` is started by a person, as above. A `repeat` is started by
+GitHub itself, on a push to the default branch or on a pull request: the run asks for
+its own check with `POST /v1/runner/open`, and everything about it is read from the
+signed token. It does again what octo knows people do in the app (see journeys.py).
 """
 
 from __future__ import annotations
@@ -19,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -28,30 +34,37 @@ from urllib.parse import quote
 
 import httpx
 import jwt
+import yaml
 from agentteam_contracts import (
     AppCheckActivityBatch,
     AppCheckResult,
     AppCheckStage,
     AppCheckStart,
     AppCheckState,
+    AppSetup,
     GithubWriteOutcome,
     ModelCallRequest,
     ModelOutcome,
     OpenPrRequest,
 )
-from fastapi import APIRouter, HTTPException, Path, Request
+from fastapi import APIRouter, HTTPException, Path, Request, Response
 
 from .check_story import (
     NotAPicture,
     StoryFull,
     add_events,
     forget_older,
+    forget_story,
+    read_events,
     save_story,
 )
 from .client import GithubFailure
+from .connections import connection_for_repo
+from .journeys import Tried, apply, goals, read_journeys
 from .jwks import JwksError, JwksKeys, JwksUnavailable
 from .pr_service import open_draft_pull_request
 from .repo_access import RepoAccess, RepoNotConnected
+from .report import tell
 from .store import Store, WriteConflictError
 from .workflow_client import WorkflowUnavailable
 
@@ -72,29 +85,55 @@ WAIT_FOR_START = timedelta(minutes=15)
 WAIT_FOR_STAGE = timedelta(minutes=70)
 MODEL_CALLS_PER_CHECK = 250
 PRS_PER_CHECK = 5
+REPEATS_PER_DAY = 30
+# Pull requests can't use up what pushes to the default branch need.
+PULL_REQUEST_REPEATS_PER_DAY = 20
+# Of a day's repeats of one repo, how many may ask a model why something stopped working.
+MODEL_REPEATS_PER_DAY = 3
+MODEL_PULL_REQUEST_REPEATS_PER_DAY = 2
+_DISPATCH = "repository_dispatch"
+_REPEAT_EVENTS = {"push", "pull_request"}
+_SETUP_FILE_BYTES = 20_000
 _ROLES = ("reproducer", "fixer", "tester")
 _FINDING = r"^[0-9a-f]{16}$"
+_SHA = r"[0-9a-f]{40}"
 
 
-def setup_file(workflow_ref: str) -> str:
+def setup_file(workflow_ref: str, branch: str) -> str:
+    # A branch name is anybody's text: quoted for YAML, and `+` and a leading `!` mean
+    # something in GitHub's branch filters.
+    pattern = re.sub(r"^!|\+", lambda found: "\\" + found[0], branch)
     return f"""\
 # Lets octo try this app and offer fixes: https://github.com/Anchal-T/octo
-# It runs only when octo starts it. It can read this repo, not change it.
+# It runs when octo starts it, on a push to the main branch and on pull requests.
+# It can read this repo, not change it.
 name: octo
 on:
   repository_dispatch:
     types: [{EVENT}]
+  push:
+    branches: [{json.dumps(pattern, ensure_ascii=False)}]
+  pull_request:
 permissions:
   contents: read
   id-token: write # proves to octo which repo is running
+# A newer commit on a pull request replaces the older run of that same pull request.
+# A push or a check you asked for is never cancelled.
+concurrency:
+  group: octo-${{{{ github.event_name }}}}-${{{{ github.ref }}}}-${{{{ github.event_name == 'pull_request' || github.run_id }}}}
+  cancel-in-progress: ${{{{ github.event_name == 'pull_request' }}}}
 jobs:
   check:
+    # GitHub lets a pull request from a fork or from Dependabot prove too little, so both are skipped.
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
     uses: {workflow_ref.replace("@refs/heads/", "@")}
 """
 
 
 def setup_needed(repo: str, branch: str, workflow_ref: str) -> dict[str, str]:
-    content = setup_file(workflow_ref)
+    content = setup_file(workflow_ref, branch)
     return {
         "path": SETUP_PATH,
         "content": content,
@@ -105,6 +144,35 @@ def setup_needed(repo: str, branch: str, workflow_ref: str) -> dict[str, str]:
     }
 
 
+def _starts_on_its_own(text: str) -> bool:
+    """Whether a workflow file runs on pushes and pull requests, whatever else it says."""
+    if len(text) > _SETUP_FILE_BYTES:
+        return False
+    try:
+        workflow = yaml.safe_load(text)
+    except (yaml.YAMLError, RecursionError, ValueError):
+        return False
+    if not isinstance(workflow, dict):
+        return False
+    # YAML 1.1 reads the key `on` as true.
+    triggers = workflow.get("on", workflow.get(True))
+    return isinstance(triggers, (dict, list)) and "push" in triggers and "pull_request" in triggers
+
+
+async def setup_state(access: RepoAccess, workflow_ref: str) -> AppSetup:
+    repo = access.settings.repo
+    content = await access.github.read_file(SETUP_PATH)
+    branch = (await access.github.get_repo()).default_branch
+    needed = setup_needed(repo, branch, workflow_ref)
+    if content is None:
+        return AppSetup(state="missing", **needed)
+    return AppSetup(
+        state="ready" if _starts_on_its_own(content) else "update",
+        path=needed["path"], content=needed["content"],
+        url=f"https://github.com/{repo}/edit/{quote(branch)}/{SETUP_PATH}",
+    )
+
+
 # -- what is stored ------------------------------------------------------------
 
 
@@ -112,10 +180,17 @@ def setup_needed(repo: str, branch: str, workflow_ref: str) -> dict[str, str]:
 class CheckRow:
     run_id: str
     repo_id: int
+    kind: str
+    day: str
     stage: str
     github_run: str | None
     result: AppCheckResult | None
     updated_at: datetime
+    event: str
+    commit: str | None
+    pull_request: int | None
+    goals: dict[str, dict[str, Any]]
+    opened_at: str | None
 
     def stopped(self, now: datetime) -> str | None:
         """Why this check will never finish, if that is so."""
@@ -131,9 +206,9 @@ class CheckRow:
     def state(self, repo: str, now: datetime) -> AppCheckState:
         result, reason = self.result, self.stopped(now)
         if reason:
-            result = AppCheckResult(run_id=self.run_id, repo=repo, status="failed", reason=reason)
+            result = AppCheckResult(run_id=self.run_id, repo=repo, status="failed", reason=reason, kind=self.kind)
         return AppCheckState(
-            run_id=self.run_id, repo=repo, stage="done" if result else self.stage, result=result,
+            run_id=self.run_id, repo=repo, stage="done" if result else self.stage, result=result, kind=self.kind,
             github_url=f"https://github.com/{repo}/actions/runs/{self.github_run}" if self.github_run else None,
         )
 
@@ -141,7 +216,8 @@ class CheckRow:
 def read_check(store: Store, run_id: str) -> CheckRow | None:
     with store.connection() as connection:
         row = connection.execute(
-            "SELECT r.*, c.repo_id FROM app_check_run r JOIN app_checks c USING (run_id) WHERE run_id = ?",
+            "SELECT r.*, c.repo_id, c.kind, c.day FROM app_check_run r JOIN app_checks c USING (run_id) "
+            "WHERE run_id = ?",
             (run_id,),
         ).fetchone()
     if row is None:
@@ -149,18 +225,25 @@ def read_check(store: Store, run_id: str) -> CheckRow | None:
     return CheckRow(
         run_id=row["run_id"],
         repo_id=row["repo_id"],
+        kind=row["kind"],
+        day=row["day"],
         stage=row["stage"],
         github_run=row["github_run"],
         result=AppCheckResult.model_validate_json(row["result_json"]) if row["result_json"] else None,
         updated_at=datetime.fromisoformat(row["updated_at"]),
+        event=row["event"],
+        commit=row["commit_sha"],
+        pull_request=row["pull_request"],
+        goals=json.loads(row["goals_json"] or "{}"),
+        opened_at=row["opened_at"],
     )
 
 
 def add_check(store: Store, run_id: str, now: datetime) -> None:
     with store.connection() as connection:
         connection.execute(
-            "INSERT INTO app_check_run (run_id, stage, updated_at) VALUES (?, ?, ?)",
-            (run_id, WAITING, now.astimezone(UTC).isoformat()),
+            "INSERT INTO app_check_run (run_id, stage, updated_at, opened_at) VALUES (?, ?, ?, ?)",
+            (run_id, WAITING, now.astimezone(UTC).isoformat(), now.astimezone(UTC).isoformat()),
         )
 
 
@@ -173,6 +256,84 @@ def update_check(store: Store, run_id: str, now: datetime, **values: str) -> Non
         )
 
 
+def _repeats(connection: sqlite3.Connection, repo_id: int, day: str, models: str = "") -> tuple[int, int]:
+    """A day's repeats of one repo: all of them, and those for pull requests."""
+    row = connection.execute(
+        "SELECT COUNT(*) AS total, COALESCE(SUM(r.pull_request IS NOT NULL), 0) AS pulls FROM app_checks c "
+        f"JOIN app_check_run r USING (run_id) WHERE c.repo_id = ? AND c.day = ? AND c.kind = 'repeat' {models}",
+        (repo_id, day),
+    ).fetchone()
+    return row["total"], row["pulls"]
+
+
+def _models_left(connection: sqlite3.Connection, repo_id: int, day: str, pull_request: int | None) -> bool:
+    total, pulls = _repeats(connection, repo_id, day, "AND c.models_used = 1")
+    return total < MODEL_REPEATS_PER_DAY and (pull_request is None or pulls < MODEL_PULL_REQUEST_REPEATS_PER_DAY)
+
+
+def may_ask_models(store: Store, check: CheckRow) -> bool:
+    with store.connection() as connection:
+        row = connection.execute("SELECT models_used FROM app_checks WHERE run_id = ?", (check.run_id,)).fetchone()
+        return bool(row["models_used"]) or _models_left(connection, check.repo_id, check.day, check.pull_request)
+
+
+def claim_models(store: Store, check: CheckRow) -> bool:
+    """Mark that this repeat asks models, unless today's are used up. One step, so two can't both slip in."""
+    with store.connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        used = connection.execute("SELECT models_used FROM app_checks WHERE run_id = ?", (check.run_id,)).fetchone()
+        if used["models_used"]:
+            return True
+        if not _models_left(connection, check.repo_id, check.day, check.pull_request):
+            return False
+        connection.execute("UPDATE app_checks SET models_used = 1 WHERE run_id = ?", (check.run_id,))
+    return True
+
+
+def open_repeat(
+    store: Store, run_id: str, repo_id: int, now: datetime, *,
+    github_run: str, event: str, commit: str, pull_request: int | None,
+) -> bool:
+    """Start the repeat unless it is there already. False when today's are used up."""
+    day = now.astimezone(UTC).strftime("%Y%m%d")
+    with store.connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if connection.execute("SELECT 1 FROM app_checks WHERE run_id = ?", (run_id,)).fetchone():
+            return True
+        used, pulls = _repeats(connection, repo_id, day)
+        if used >= REPEATS_PER_DAY or (pull_request is not None and pulls >= PULL_REQUEST_REPEATS_PER_DAY):
+            return False
+        connection.execute(
+            "INSERT INTO app_checks (run_id, repo_id, day, number, kind) VALUES (?, ?, ?, ?, 'repeat')",
+            (run_id, repo_id, day, used + 1),
+        )
+        connection.execute(
+            "INSERT INTO app_check_run (run_id, stage, github_run, updated_at, event, commit_sha, pull_request) "
+            "VALUES (?, 'starting_app', ?, ?, ?, ?, ?)",
+            (run_id, github_run, now.astimezone(UTC).isoformat(), event, commit, pull_request),
+        )
+    return True
+
+
+def finish_check(store: Store, check: CheckRow, repo: str, result: AppCheckResult, now: datetime) -> None:
+    """Save the result and what it teaches, together."""
+    with store.connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        known = goals(connection, check.repo_id)
+        apply(
+            connection,
+            Tried(check.repo_id, repo, check.github_run, result.commit, check.pull_request, now, check.opened_at),
+            result,
+        )
+        # Journeys and what a changed one learned are kept in their own table.
+        kept = result.model_dump(mode="json", exclude={"journeys": True, "outcomes": {"__all__": {"learned"}}})
+        connection.execute(
+            "UPDATE app_check_run SET stage = 'done', result_json = ?, goals_json = ?, updated_at = ? "
+            "WHERE run_id = ?",
+            (json.dumps(kept), json.dumps(known), now.astimezone(UTC).isoformat(), check.run_id),
+        )
+
+
 # -- who is asking ---------------------------------------------------------------
 
 
@@ -181,6 +342,10 @@ class RunnerClaims:
     repo: str
     repo_id: int
     github_run: str
+    event: str
+    sha: str
+    ref: str
+    attempt: str
 
 
 class RunnerIdentity:
@@ -188,7 +353,7 @@ class RunnerIdentity:
         self._keys = JwksKeys(http)
         self._workflow_ref = workflow_ref
 
-    async def verify(self, authorization: str | None) -> RunnerClaims:
+    async def verify(self, authorization: str | None, events: set[str]) -> RunnerClaims:
         scheme, _, token = (authorization or "").partition(" ")
         if scheme.lower() != "bearer" or not token:
             raise HTTPException(401, "a GitHub Actions identity token is required")
@@ -204,15 +369,20 @@ class RunnerIdentity:
             raise HTTPException(401, "that identity token is not valid") from error
         expected = {
             "job_workflow_ref": self._workflow_ref,
-            "event_name": "repository_dispatch",
             # The owner of a self-hosted machine could read the token and use it elsewhere.
             "runner_environment": "github-hosted",
         }
         for name, value in expected.items():
             if claims.get(name) != value:
                 raise HTTPException(403, f"octo does not accept this run ({name})")
+        if claims.get("event_name") not in events:
+            raise HTTPException(403, "octo does not accept this run (event_name)")
         try:
-            return RunnerClaims(str(claims["repository"]), int(claims["repository_id"]), str(claims["run_id"]))
+            return RunnerClaims(
+                str(claims["repository"]), int(claims["repository_id"]), str(int(claims["run_id"])),
+                claims["event_name"], str(claims.get("sha", "")), str(claims.get("ref", "")),
+                str(int(claims.get("run_attempt", 1))),
+            )
         except (KeyError, ValueError) as error:
             raise HTTPException(401, "that identity token is not valid") from error
 
@@ -238,32 +408,45 @@ def runner_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
     used: Counter[str] = Counter()
     offered: defaultdict[str, set[str]] = defaultdict(set)
 
-    async def enter(request: Request, run_id: str, *, starting: bool = False) -> tuple[Runtime, CheckRow, RepoAccess]:
+    def running_on_github(request: Request) -> Runtime:
         active = runtime(request)
         if active.settings.app_checks_run_on != "github":
             raise HTTPException(404, "not found")
+        return active
+
+    async def identify(active: Runtime, request: Request, events: set[str]) -> RunnerClaims:
         identity = identities.setdefault(
             id(active), RunnerIdentity(active.github_http, active.settings.app_check_workflow)
         )
-        claims = await identity.verify(request.headers.get("authorization"))
-        check = read_check(active.store, run_id)
-        if check is None or check.repo_id != claims.repo_id:
-            raise HTTPException(404, "octo did not start this check")
-        if check.stopped(active.poller.clock()):
-            raise HTTPException(409, "this check is over")
-        if check.github_run != claims.github_run and not (starting and check.github_run is None):
-            raise HTTPException(409, "another run has this check")
+        return await identity.verify(request.headers.get("authorization"), events)
+
+    async def reach(active: Runtime, repo: str) -> RepoAccess:
         try:
-            access = await active.repos.access(claims.repo)
+            return await active.repos.access(repo)
         except RepoNotConnected as error:
             raise HTTPException(403, "that repository is no longer connected") from error
         except GithubFailure as error:
             raise HTTPException(502, "GitHub is unavailable") from error
+
+    async def enter(request: Request, run_id: str, *, starting: bool = False) -> tuple[Runtime, CheckRow, RepoAccess]:
+        active = running_on_github(request)
+        claims = await identify(active, request, {_DISPATCH} if starting else {_DISPATCH, *_REPEAT_EVENTS})
+        check = read_check(active.store, run_id)
+        if check is None or check.repo_id != claims.repo_id:
+            raise HTTPException(404, "octo did not start this check")
+        if check.event != claims.event:
+            raise HTTPException(403, "octo does not accept this run (event_name)")
+        if check.stopped(active.poller.clock()):
+            raise HTTPException(409, "this check is over")
+        if check.github_run != claims.github_run and not (starting and check.github_run is None):
+            raise HTTPException(409, "another run has this check")
+        access = await reach(active, claims.repo)
         if starting and check.github_run is None:
             update_check(
                 active.store, run_id, active.poller.clock(), github_run=claims.github_run, stage="starting_app"
             )
             forget_older(active.store, run_id, check.repo_id)
+            active.store.for_repo(check.repo_id).set_meta("story:r", "")
         return active, check, access
 
     async def enter_open(request: Request, run_id: str) -> tuple[Runtime, CheckRow, RepoAccess]:
@@ -277,16 +460,83 @@ def runner_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
             raise HTTPException(429, "this check used up its model calls")
         used[run_id] += 1
 
-    @router.post(RUNNER_PREFIX + "{run_id}/start", response_model=AppCheckStart)
+    @router.post(RUNNER_PREFIX + "open", response_model=AppCheckStart)
+    async def open_check(request: Request) -> AppCheckStart | Response:
+        """A push or a pull request asks to repeat what people do.
+
+        204 for every ordinary reason to do nothing: an error here turns the job red in the
+        owner's repo. 401 and 403 are only for a token that is really wrong.
+        """
+        nothing = Response(status_code=204)
+        active = runtime(request)
+        if active.settings.app_checks_run_on != "github":
+            return nothing
+        claims = await identify(active, request, _REPEAT_EVENTS)
+        connected = connection_for_repo(active.store, claims.repo)
+        if connected is None or connected.repo_id != claims.repo_id:
+            return nothing
+        run_id = f"p{claims.repo_id}-{claims.github_run}-{claims.attempt}"
+        if len(run_id) > 40 or re.fullmatch(_SHA, claims.sha) is None:
+            raise HTTPException(401, "that identity token is not valid")
+        check = read_check(active.store, run_id)
+        if check is not None and (check.result is not None or check.stopped(active.poller.clock())):
+            return nothing
+        number, commit = None, claims.sha
+        if check is None and claims.event == "pull_request":
+            found = re.fullmatch(r"refs/pull/([1-9][0-9]{0,9})/merge", claims.ref)
+            if found is None:
+                return nothing
+            number = int(found[1])
+        try:
+            access = await active.repos.access(claims.repo)
+            info = await access.github.get_repo()
+            if check is None and claims.event == "push" and claims.ref != f"refs/heads/{info.default_branch}":
+                return nothing
+            if number is not None:
+                # The token names the merge commit; the status belongs on the branch's own commit in
+                # it. The branch may have moved on since, when an old run is started again.
+                parents = await access.github.commit_parents(claims.sha)
+                if len(parents) != 2:
+                    return nothing
+                commit = parents[1]
+        except RepoNotConnected:
+            return nothing
+        except GithubFailure as error:
+            if error.outcome.outcome in {"unavailable", "rate_limited"}:
+                raise HTTPException(502, "GitHub is unavailable") from error
+            return nothing  # octo was removed from the repo, or the pull request is gone
+        journeys = read_journeys(active.store, claims.repo_id)
+        if check is None and (
+            re.fullmatch(_SHA, commit) is None
+            or not journeys
+            or not open_repeat(
+                active.store, run_id, claims.repo_id, active.poller.clock(), github_run=claims.github_run,
+                event=claims.event, commit=commit, pull_request=number,
+            )
+        ):
+            return nothing
+        await active.store.flush()
+        check = read_check(active.store, run_id)
+        return AppCheckStart(
+            run_id=run_id, repo=access.settings.repo, default_branch=info.default_branch, kind="repeat",
+            journeys=journeys, pull_request=check.pull_request,
+            may_ask_models=may_ask_models(active.store, check),
+        )
+
+    # Fields left at their default are not sent, so an older runner still understands it.
+    @router.post(RUNNER_PREFIX + "{run_id}/start", response_model=AppCheckStart, response_model_exclude_defaults=True)
     async def start(run_id: str, request: Request) -> AppCheckStart:
-        _, check, access = await enter(request, run_id, starting=True)
+        active, check, access = await enter(request, run_id, starting=True)
         if check.result is not None:
             raise HTTPException(409, "this check is over")
         try:
             info = await access.github.get_repo()
         except GithubFailure as error:
             raise HTTPException(502, "GitHub is unavailable") from error
-        return AppCheckStart(run_id=run_id, repo=access.settings.repo, default_branch=info.default_branch)
+        return AppCheckStart(
+            run_id=run_id, repo=access.settings.repo, default_branch=info.default_branch,
+            journeys=read_journeys(active.store, check.repo_id),
+        )
 
     @router.post(RUNNER_PREFIX + "{run_id}/stage", status_code=204)
     async def stage(run_id: str, request: Request, body: AppCheckStage) -> None:
@@ -305,10 +555,12 @@ def runner_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
 
     @router.post(RUNNER_PREFIX + "{run_id}/model", response_model=ModelOutcome)
     async def model(run_id: str, request: Request, body: ModelCallRequest) -> ModelOutcome:
-        active, _, access = await enter_open(request, run_id)
+        active, check, access = await enter_open(request, run_id)
         # A fix is a run of its own, named after the check.
         if body.run_id.partition(":")[0] != run_id or body.role not in _ROLES:
             raise HTTPException(422, "that call does not belong to this check")
+        if check.kind == "repeat" and not claim_models(active.store, check):
+            raise HTTPException(429, "today's repeats that may ask models are used up")
         spend(run_id)
         call = body.model_copy(
             # The run may not choose its model, or how much octo trusts what it sends.
@@ -330,7 +582,9 @@ def runner_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
 
     @router.post(RUNNER_PREFIX + "{run_id}/prs", response_model=GithubWriteOutcome)
     async def pull_request(run_id: str, request: Request, body: OpenPrRequest) -> GithubWriteOutcome:
-        active, _, access = await enter_open(request, run_id)
+        active, check, access = await enter_open(request, run_id)
+        if check.pull_request is not None:
+            raise HTTPException(422, "octo only comments on a pull request; it does not open one for it")
         finding = body.issue_id.removeprefix("octo-")
         if (
             body.issue_id == finding
@@ -353,23 +607,43 @@ def runner_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
     @router.post(RUNNER_PREFIX + "{run_id}/finish", status_code=204)
     async def finish(run_id: str, request: Request, body: AppCheckResult) -> None:
         active, check, access = await enter(request, run_id)
-        if check.result is not None:
-            return  # sent again after a lost answer
-        result = body.model_copy(
-            update={
-                "run_id": run_id,
-                "repo": access.settings.repo,
-                # The pull request has the change; there is no need to keep it twice.
-                "findings": [f.model_copy(update={"patch": None}) if f.pr_url else f for f in body.findings],
-            }
-        )
-        update_check(
-            active.store, run_id, active.poller.clock(), stage="done",
-            result_json=json.dumps(result.model_dump(mode="json")),
-        )
-        await active.store.flush()
-        await asyncio.to_thread(save_story, active.store, run_id, check.repo_id)
-        used.pop(run_id, None)
-        offered.pop(run_id, None)
+        if check.result is None:
+            # A repeat's commit is the one GitHub signed for, whatever the run says.
+            commit = check.commit if check.kind == "repeat" else body.commit
+            result = body.model_copy(
+                update={
+                    "run_id": run_id,
+                    "repo": access.settings.repo,
+                    "kind": check.kind,
+                    "commit": commit,
+                    # The pull request has the change; there is no need to keep it twice.
+                    "findings": [f.model_copy(update={"patch": None}) if f.pr_url else f for f in body.findings],
+                }
+            )
+            finish_check(active.store, check, access.settings.repo, result, active.poller.clock())
+            await active.store.flush()
+            check = read_check(active.store, run_id)
+            await keep_story(active, check)
+            used.pop(run_id, None)
+            offered.pop(run_id, None)
+        # Also when sent again: the answer may have been lost before the owner was told.
+        if check.kind == "repeat":
+            await tell(
+                access, active.poller.clock, run_id=run_id, github_run=check.github_run, commit=check.commit,
+                pull_request=check.pull_request, result=check.result, goals=check.goals,
+            )
+            await active.store.flush()
+
+    async def keep_story(active: Runtime, check: CheckRow) -> None:
+        result = check.result
+        if check.kind == "repeat":
+            if result.status == "completed" and all(item.outcome == "works" for item in result.outcomes):
+                forget_story(active.store, check.run_id)
+                return
+            forget_older(active.store, check.run_id, check.repo_id)
+        # The website offers to show a run only while its story is kept.
+        story = check.run_id if read_events(active.store, check.run_id) else ""
+        active.store.for_repo(check.repo_id).set_meta(f"story:{check.run_id[0]}", story)
+        await asyncio.to_thread(save_story, active.store, check.run_id, check.repo_id)
 
     return router

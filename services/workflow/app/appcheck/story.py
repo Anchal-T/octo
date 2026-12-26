@@ -119,7 +119,7 @@ def _about_reply(request: ModelCallRequest, outcome: ModelOutcome) -> str:
         return f"plans {len(data['goals'])} thing{'' if len(data['goals']) == 1 else 's'} to try"
     if "verdict" in data:
         verdict = {"bug": "it is a real bug", "not_a_bug": "not a bug", "unfinished": "it was never finished",
-                   "approve": "approves the fix", "needs_owner": "its owner has to decide first"}
+                   "removed": "it was taken away on purpose", "approve": "approves the fix", "needs_owner": "its owner has to decide first"}
         why = data.get("reason") or data.get("summary") or data.get("notes") or ""
         return f"{verdict.get(data['verdict'], 'asks for changes')}: {why}".rstrip(": ")
     action, value = data.get("action"), data.get("value") or data.get("path") or data.get("key") or ""
@@ -136,12 +136,22 @@ def _about_reply(request: ModelCallRequest, outcome: ModelOutcome) -> str:
 
 def _about_result(name: str, arguments: dict[str, Any], result: dict[str, Any]) -> tuple[str, str | None, bool]:
     """What a step did, its output, and whether it went wrong."""
+    kind = name.partition(":")[0]
+    if kind in {"between", "parent", "about"}:
+        return "looked at the git history", None, False
     if "lost" in result or (name == "prepare" and "error" in result):
         return "the app stopped answering" if "lost" in result else "the app did not start", result.get("lost") or result["error"], True
     if name == "prepare":
         return "built and started a private copy of the app", None, False
     if name == "survey":
         return f"opened {len(result['pages'])} page{'' if len(result['pages']) == 1 else 's'}", "\n".join(f"{page['path']}  {page['title']}" for page in result["pages"]), False
+    if kind == "prepare":  # an older commit; the new one is just "prepare"
+        failed = "error" in result
+        return "an older commit did not start" if failed else "built an older commit", result.get("error"), failed
+    if kind in {"known", "repeat", "learn", "control", "probe"}:
+        where = " on an older commit" if kind in {"control", "probe"} else ""
+        ok = bool(result.get("ok"))
+        return f"did it again{where}: {'it works' if ok else 'it stops'}", result.get("error"), not ok
     if "step" in arguments:
         return describe_step(arguments["step"]), result.get("error"), not result["done"]
     if "holds" in result:

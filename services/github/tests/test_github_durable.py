@@ -68,6 +68,7 @@ def opened(url, tmp_path):
         stores.append(store)
         return store, copy
 
+    make.folder = tmp_path / "world"
     yield make
     for store in stores:
         store.close()
@@ -119,9 +120,18 @@ def fill(store):
     )
     connect_repo(store, "user_1", 9001, 12345, "Anchal-T/sqlparse", NOW)
     with store.connection() as connection:
-        connection.execute("INSERT INTO app_checks VALUES ('r1', 12345, '20261106', 1)")
         connection.execute(
-            "INSERT INTO app_check_run VALUES ('r1', 'done', '555', '{}', ?)", (NOW.isoformat(),)
+            "INSERT INTO app_checks (run_id, repo_id, day, number) VALUES ('r1', 12345, '20261106', 1)"
+        )
+        connection.execute(
+            "INSERT INTO app_check_run (run_id, stage, github_run, result_json, updated_at) "
+            "VALUES ('r1', 'done', '555', '{}', ?)",
+            (NOW.isoformat(),),
+        )
+        connection.execute("INSERT INTO app_journey VALUES (4000000001, 'j1', 1, 0, '{}', NULL)")
+        connection.execute(
+            "INSERT INTO app_journey_result VALUES (4000000001, 'a', 'j1', '{}', ?, 'Example', '555')",
+            (NOW.isoformat(),),
         )
 
 
@@ -403,3 +413,29 @@ def test_the_old_file_per_repo_is_taken_in_once(tmp_path):
     assert runtime.store.for_repo(77).get_pull_request(5).branch == "agent/x"
     assert [path.name for path in folder.glob("77*adopted")] == ["77.sqlite.adopted"]
     assert not list(folder.glob("*.sqlite"))
+
+
+@pytest.mark.anyio
+async def test_journeys_survive_a_new_machine_and_quiet_reads_stay_quiet(url, opened):
+    from services.github.tests.test_github_app_repeats import RunnerWorld, journey, went
+
+    world = RunnerWorld(opened.folder, database_url=url)
+    store, copy = world.runtime.store, world.runtime.store.durable
+    await world.explore([journey("a" * 16)])
+    await world.repeat([went("a" * 16, "works")])
+    await store.flush()
+    contacted = copy.connections
+    for _ in range(3):
+        await world.map()
+        await world.website("GET", "/v1/connections/me/setup")
+        await world.website("GET", "/v1/connections/me/check")
+    await asyncio.sleep(0.2)
+    # At most one read of the explore's story, the first time its page is opened.
+    assert copy.connections <= contacted + 1
+    shown = await world.map()
+    store.close()
+
+    second, _ = opened("new-machine")
+    from services.github.app.journeys import read_map
+
+    assert read_map(second, 2, "example-org/shop").model_dump(mode="json") == shown

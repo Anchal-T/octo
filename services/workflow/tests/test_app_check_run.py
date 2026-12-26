@@ -24,7 +24,7 @@ from services.workflow.app.appcheck.launch import AppStartError
 from services.workflow.app.appcheck.local import LocalJournal
 from services.workflow.app.appcheck.recipe import production_recipe
 from services.workflow.app.appcheck.repair import fix_messages
-from services.workflow.app.appcheck.run import Limits, run_app_check
+from services.workflow.app.appcheck.run import Limits, journey_from, run_app_check
 from services.workflow.app.appcheck.story import STEPS_LIMIT, Story
 from services.workflow.app.main import app
 from services.workflow.app.repo_actions import parse_raw_action
@@ -512,3 +512,56 @@ def test_a_long_story_keeps_room_for_what_was_found():
     assert sum(picture is not None for _, picture in items[:-2]) == 30
     assert [item.has_picture for item, _ in items[-2:]] == [True, False]
     assert len(items[0][0].text) == 400
+
+
+COMMIT = "a" * 40
+KEPT_NOTE = [
+    {"action": "goto", "path": "/"},
+    {"action": "fill", "selector": "[id=note]", "name": "note", "value": "milk"},
+    {"action": "click", "selector": "[id=add]", "name": "add"},
+    {"action": "reload"},
+    {"action": "check", "check": {"kind": "text", "value": "milk"}},
+]
+WORKS = {"goal:0:turn:3": {"action": "check", "kind": "text", "value": "milk"}, "goal:0:turn:4": {"action": "done"}}
+
+
+def test_what_works_from_an_empty_app_is_remembered(tmp_path):
+    result, _, _ = check(tmp_path, {**ADD_A_NOTE, **WORKS}, app="keep", commit=COMMIT)
+    [journey] = result.journeys
+    assert (journey.goal, journey.worked_at, journey.steps) == ("Add a note and check it stays", COMMIT, KEPT_NOTE)
+    assert journey.told[-1] == "saw that the page shows “milk”"
+    assert (result.commit, result.flows_working) == (COMMIT, 1)
+
+
+def test_known_journeys_are_done_first_without_a_model_and_not_planned_again(tmp_path):
+    known = journey_from("Keep a note", KEPT_NOTE, [], "b" * 40)
+    answers = {"plan:0": {"goals": ["Keep a note", "Add another"]}, "goal:0:turn:0": {"action": "done"},
+               "goal:1:turn:0": {"action": "done"}}
+    result, model, _ = check(tmp_path, answers, app="keep", commit=COMMIT, known=[known], limits=Limits(goals=2))
+    assert "Already tried and working, so list different ones: Keep a note" in model.requests[0].messages[1]["content"]
+    assert "Keep a note" not in result.goals_tried
+    assert [(item.id, item.worked_at) for item in result.journeys] == [(known.id, COMMIT)]
+
+
+def test_what_is_remembered_has_a_short_name(tmp_path):
+    goal = {"name": "Add a note.", "goal": "Add a note by typing it and pressing add, then reload and check it stays"}
+    result, _, _ = check(tmp_path, {**ADD_A_NOTE, **WORKS, "plan:0": {"goals": [goal]}}, app="keep", commit=COMMIT)
+    [journey] = result.journeys
+    assert (journey.name, journey.goal) == ("Add a note", goal["goal"])
+    assert len(journey_from("word " * 40, KEPT_NOTE, [], COMMIT).name) <= 60
+
+
+def test_a_known_journey_that_stopped_working_is_tried_first(tmp_path):
+    broken = journey_from("Keep a note", KEPT_NOTE, [], "b" * 40)
+    offered = journey_from("Send a note", [*KEPT_NOTE, {"action": "reload"}], [], None)
+    answers = {"plan:0": {"goals": ["Look around the page"]}, "goal:0:turn:0": {"action": "done"},
+               "goal:1:turn:0": {"action": "done"}, "goal:2:turn:0": {"action": "done"}}
+    result, _, _ = check(tmp_path, answers, commit=COMMIT, known=[offered, broken], limits=Limits(goals=2))
+    assert result.goals_tried[:2] == ["Keep a note", "Look around the page"]
+    assert result.journeys == [offered, broken]
+
+
+def test_a_fix_offered_is_remembered_as_not_working_yet(tmp_path):
+    result, _, _ = check(tmp_path, {**ADD_A_NOTE, **LOST, **FIX}, commit=COMMIT)
+    [journey] = result.journeys
+    assert (journey.worked_at, journey.checks) == (None, [{"kind": "text", "value": "milk"}])

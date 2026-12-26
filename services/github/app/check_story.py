@@ -1,6 +1,7 @@
 """What octo did in an app, step by step, with pictures of it.
 
-Only the latest check of each repo has one. While the check runs it is kept in the
+Each repo keeps the story of its latest explore and of the latest repeat that found
+something. A repeat where everything works keeps none. While the check runs it is kept in the
 working file alone. When the check ends it is saved to Postgres, all at once, and read
 back only when its owner opens the page on a machine that doesn't have it. So it never
 wakes the database during a check, and a restart doesn't load every repo's pictures.
@@ -86,8 +87,17 @@ def read_picture(store: Store, run_id: str, seq: int) -> bytes | None:
 
 
 def forget_older(store: Store, run_id: str, repo_id: int) -> None:
+    """Drop the stories of other checks of the same kind (the first letter of the run id)."""
     with store.connection() as connection:
-        connection.execute("DELETE FROM app_check_event WHERE repo_id = ? AND run_id <> ?", (repo_id, run_id))
+        connection.execute(
+            "DELETE FROM app_check_event WHERE repo_id = ? AND run_id <> ? AND substr(run_id, 1, 1) = ?",
+            (repo_id, run_id, run_id[:1]),
+        )
+
+
+def forget_story(store: Store, run_id: str) -> None:
+    with store.connection() as connection:
+        connection.execute("DELETE FROM app_check_event WHERE run_id = ?", (run_id,))
 
 
 def save_story(store: Store, run_id: str, repo_id: int) -> None:
@@ -97,7 +107,7 @@ def save_story(store: Store, run_id: str, repo_id: int) -> None:
     with store.connection() as connection:
         rows = [dict(row) for row in connection.execute("SELECT * FROM app_check_event WHERE run_id = ?", (run_id,))]
     try:
-        store.durable.save_story(repo_id, rows)
+        store.durable.save_story(repo_id, run_id, rows)
     except DurableError as error:
         logger.warning("story_not_saved error_type=%s", type(error).__name__)
 

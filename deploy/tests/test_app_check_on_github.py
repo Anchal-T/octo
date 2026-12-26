@@ -229,7 +229,17 @@ async def test_a_repo_without_the_workflow_file_is_told_how_to_add_it(tmp_path):
     assert setup["path"] == ".github/workflows/octo.yml"
     assert setup["url"].startswith("https://github.com/example-org/shop/new/main?filename=.github%2Fworkflows%2Focto.yml&value=")
     caller = yaml.load(setup["content"], Loader=yaml.BaseLoader)
-    assert caller["on"] == {"repository_dispatch": {"types": ["octo-check"]}}
+    assert caller["on"] == {
+        "repository_dispatch": {"types": ["octo-check"]}, "push": {"branches": ["main"]}, "pull_request": "",
+    }
+    # Forks and Dependabot can't prove who they are.
+    condition = caller["jobs"]["check"]["if"]
+    assert "github.event.pull_request.head.repo.full_name == github.repository" in condition
+    assert "github.actor != 'dependabot[bot]'" in condition
+    # Only an older run of the same pull request is ever cancelled.
+    assert caller["concurrency"]["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
+    for part in ("github.event_name", "github.ref", "github.run_id"):
+        assert part in caller["concurrency"]["group"]
     assert caller["jobs"]["check"]["uses"] == "Anchal-T/octo/.github/workflows/app-check.yml@main"
     # It must allow everything the called workflow asks for, and no more.
     called = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)["jobs"]["check"]

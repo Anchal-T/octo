@@ -1,6 +1,10 @@
 # octo's app check, called from the small workflow file in a connected repo.
 # Its owner's Actions minutes are used, which cost nothing on a public repo.
 #
+# The caller's event decides what happens (`github.event` here is the caller's):
+# `repository_dispatch` is a check someone asked octo for, and a push or pull request
+# repeats what octo knows people do in the app.
+#
 # There are deliberately no inputs. Everything here is fixed by octo, so that the
 # backend can trust a run by its `job_workflow_ref` alone: a caller that could change
 # the backend's address, the machine or the command could take the identity token.
@@ -13,6 +17,10 @@ permissions: {}
 jobs:
   check:
     name: try the app
+    # A fork's pull request is somebody else's code, and GitHub gives it no identity token.
+    if: >-
+      github.event_name == 'repository_dispatch' || github.event_name == 'push' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
     # Never a self-hosted machine; the backend refuses those as well.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -32,6 +40,9 @@ jobs:
         with:
           path: app
           persist-credentials: false
+          # Enough history to find which commit broke something. On a pull request
+          # this checks out GitHub's merge commit, and its parents come with it.
+          fetch-depth: 50
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Smoke check for the built octo site: the landing page, the Clerk sign-in and
-// sign-up pages, /connect/ and /run/, each at 1440x900 and 375x812. Every page load gets
+// sign-up pages, /connect/, /run/ and /app/, each at 1440x900 and 375x812. Every page load gets
 // a fresh browser profile, so no Clerk cookie is ever set beforehand (signed out).
 //
 //   npm run build && npm run preview            # serves dist/ at http://localhost:4173
@@ -19,7 +19,7 @@ import puppeteer from 'puppeteer-core';
 
 const USAGE = 'usage: node scripts/check-site.mjs [baseUrl] [--no-clerk]   (baseUrl defaults to http://localhost:4173)';
 
-const ROUTES = ['/', '/sign-in/', '/sign-up/', '/connect/', '/run/'];
+const ROUTES = ['/', '/sign-in/', '/sign-up/', '/connect/', '/run/', '/app/'];
 const VIEWPORTS = [
   { label: '1440x900', width: 1440, height: 900 },
   { label: '375x812', width: 375, height: 812, isMobile: true, hasTouch: true },
@@ -351,7 +351,7 @@ async function checkAuthPage(browser, vp, route, add) {
   }
 }
 
-// /connect/ and /run/: signed out, each sends you to sign in or shows the fallback.
+// /connect/, /run/ and /app/: signed out, each sends you to sign in or shows the fallback.
 async function checkMembersPage(browser, vp, route, add) {
   const s = await openPage(browser, vp);
   try {
@@ -445,6 +445,7 @@ try {
     '/sign-up/': (vp, add) => checkAuthPage(browser, vp, '/sign-up/', add),
     '/connect/': (vp, add) => checkMembersPage(browser, vp, '/connect/', add),
     '/run/': (vp, add) => checkMembersPage(browser, vp, '/run/', add),
+    '/app/': (vp, add) => checkMembersPage(browser, vp, '/app/', add),
   };
   for (const route of ROUTES) {
     // Both viewports load in parallel; lines print in a fixed order once both are done.

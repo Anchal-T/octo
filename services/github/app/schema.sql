@@ -127,7 +127,9 @@ CREATE TABLE IF NOT EXISTS app_checks (
     run_id TEXT PRIMARY KEY,
     repo_id INTEGER NOT NULL,
     day TEXT NOT NULL,
-    number INTEGER NOT NULL
+    number INTEGER NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'explore',
+    models_used INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS app_checks_repo ON app_checks(repo_id, day, number);
 -- Where a check that runs on GitHub's machines has got to. No row: the workflow
@@ -137,7 +139,35 @@ CREATE TABLE IF NOT EXISTS app_check_run (
     stage TEXT NOT NULL,
     github_run TEXT,
     result_json TEXT,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    event TEXT NOT NULL DEFAULT 'repository_dispatch',
+    commit_sha TEXT,
+    pull_request INTEGER,
+    goals_json TEXT,
+    opened_at TEXT
+);
+-- What people do in each app, as octo can do it again (the AppJourney JSON). `unsteady`
+-- counts repeats in a row that did not end the same way, and `changed_at` is when a repeat
+-- last changed more than the commit it worked on.
+CREATE TABLE IF NOT EXISTS app_journey (
+    repo_id INTEGER NOT NULL,
+    journey_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    unsteady INTEGER NOT NULL,
+    journey_json TEXT NOT NULL,
+    changed_at TEXT,
+    PRIMARY KEY (repo_id, journey_id)
+);
+-- How each went on the last commits of the default branch.
+CREATE TABLE IF NOT EXISTS app_journey_result (
+    repo_id INTEGER NOT NULL,
+    commit_sha TEXT NOT NULL,
+    journey_id TEXT NOT NULL,
+    outcome_json TEXT NOT NULL,
+    tried_at TEXT NOT NULL,
+    commit_title TEXT,
+    github_run TEXT NOT NULL,
+    PRIMARY KEY (repo_id, commit_sha, journey_id)
 );
 -- What octo did during a repo's latest check, with pictures. Not copied row by row:
 -- check_story.py saves it once, when the check ends.

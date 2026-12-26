@@ -38,7 +38,7 @@
 
 .run__stages[hidden] + .sec-head { display: none; }
 /* The stages: cells between hairlines, the one octo is in raised */
-.run__stages { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.run__stages { display: grid; grid-template-columns: repeat(var(--stages, 5), minmax(0, 1fr)); }
 .stage {
   position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 12px; align-content: start; align-items: center;
   min-height: 120px; padding: var(--space-lg); border-left: 1px solid var(--rule); overflow: hidden;

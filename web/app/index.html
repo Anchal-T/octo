@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>What people do in your app</title>
+    <meta name="description" content="What people do in your app, and on which commits it worked." />
+    <meta name="robots" content="noindex" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/src/octo/styles/app.css" />
+    <noscript><style>.app__loading { display: none; }</style></noscript>
+  </head>
+  <body>
+    <a class="skip" href="#main">skip to content</a>
+    <div class="page app">
+      <header class="app__bar">
+        <div class="container app__bar-inner">
+          <a class="app__brand" href="/">
+            <svg class="octo-mark app__brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3C7.6 3 5 6.2 5 10c0 2.4 1 4 2.4 5l-2.2 4.6c-.2.6.4 1 .9.6L8.8 17l.8 3.8c.1.6.9.6 1 0l.7-3.4h1.4l.7 3.4c.1.6.9.6 1 0l.8-3.8 2.7 3.2c.5.4 1.1 0 .9-.6L16.6 15c1.4-1 2.4-2.6 2.4-5 0-3.8-2.6-7-7-7z"/><circle cx="9.6" cy="9.8" r="1.1" style="fill:var(--eye)"/><circle cx="14.4" cy="9.8" r="1.1" style="fill:var(--eye)"/></svg>
+            <span>octo</span>
+          </a>
+          <div class="app__account">
+            <a class="app__nav" href="/run/">latest check</a>
+            <a class="app__nav" href="/connect/">your repo</a>
+            <div class="app__user" id="app-user"></div>
+          </div>
+        </div>
+        <div class="sec-head" aria-hidden="true"><div class="container"></div></div>
+      </header>
+      <main id="main" class="app__main">
+        <div id="app-view">
+          <p class="app__loading" role="status">loading…</p>
+          <noscript><p class="app__loading">This page needs JavaScript to show what octo knows about your app.</p></noscript>
+        </div>
+      </main>
+    </div>
+
+    <!-- Nothing to show: no repo, nothing learned yet, or something is wrong. app.ts fills it in. -->
+    <template id="app-empty">
+      <section class="app__empty container">
+        <svg class="octo-mark app__empty-mark" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3C7.6 3 5 6.2 5 10c0 2.4 1 4 2.4 5l-2.2 4.6c-.2.6.4 1 .9.6L8.8 17l.8 3.8c.1.6.9.6 1 0l.7-3.4h1.4l.7 3.4c.1.6.9.6 1 0l.8-3.8 2.7 3.2c.5.4 1.1 0 .9-.6L16.6 15c1.4-1 2.4-2.6 2.4-5 0-3.8-2.6-7-7-7z"/><circle cx="9.6" cy="9.8" r="1.1" style="fill:var(--eye)"/><circle cx="14.4" cy="9.8" r="1.1" style="fill:var(--eye)"/></svg>
+        <h1 class="app__empty-title" data-empty-title></h1>
+        <p class="app__empty-text" data-empty-text role="status"></p>
+        <div class="btn-row" data-empty-actions></div>
+        <div class="app__notice" data-notice hidden></div>
+      </section>
+    </template>
+
+    <template id="app-page">
+      <header class="app__head container">
+        <h1 class="app__headline" data-headline></h1>
+        <p class="app__repo" data-repo></p>
+        <div class="app__notice" data-notice hidden></div>
+      </header>
+      <div class="sec-head" aria-hidden="true"><div class="container"></div></div>
+      <div class="app__body container">
+        <div class="app__map">
+          <div class="map" data-scroll>
+            <table>
+              <caption class="visually-hidden">What people do in your app, and how each went on recent commits, newest first</caption>
+              <thead data-head></thead>
+              <tbody data-rows></tbody>
+            </table>
+          </div>
+          <ul class="key" data-key aria-label="what the marks mean"></ul>
+        </div>
+        <section class="panel" data-panel tabindex="-1" aria-labelledby="panel-title"></section>
+      </div>
+    </template>
+
+    <script type="module" src="/src/octo/ts/app.ts"></script>
+  </body>
+</html>

@@ -1,8 +1,9 @@
 // What octo's backend says about the latest check, and how to ask for one.
-// Used by /connect/ (setup) and /run/ (watching). Everything in here that came from
+// Used by /connect/ (setup), /run/ (watching) and /app/ (the map, from app.ts). Everything in here that came from
 // the app or a model is untrusted: put it on the page as text, never as markup.
 
 const CHECK_URL = '/backend/v1/connections/me/check';
+const SETUP_URL = '/backend/v1/connections/me/setup';
 
 export type Activity = {
   seq: number;
@@ -42,6 +43,8 @@ export type Result = {
   flows_working: number;
   findings: Finding[];
   retry_at: string | null;
+  kind?: 'explore' | 'repeat';
+  outcomes?: { outcome: string }[];
 };
 export type Check = {
   run_id: string;
@@ -50,8 +53,11 @@ export type Check = {
   result: Result | null;
   activity?: Activity[];
   github_url?: string | null;
+  kind?: 'explore' | 'repeat';
 };
 export type Setup = { path: string; content: string; url: string };
+/** Whether the repo's workflow file lets octo work. `update`: it can't see pushes yet. */
+export type AppSetup = Setup & { state: 'ready' | 'update' | 'missing' };
 export type Token = () => Promise<string | null>;
 export type Answer =
   | { kind: 'check'; check: Check | null }
@@ -60,12 +66,13 @@ export type Answer =
   // `passing` problems may be gone a moment later, for example while octo restarts.
   | { kind: 'problem'; message: string; passing: boolean };
 
-export async function askCheck(token: Token, method: 'GET' | 'POST' = 'GET', after = 0): Promise<Answer> {
+/** `runId` asks for that check of the repo; without it, the latest one a person started. */
+export async function askCheck(token: Token, method: 'GET' | 'POST' = 'GET', after = 0, runId: string | null = null): Promise<Answer> {
   const problem = (message: string, passing = false): Answer => ({ kind: 'problem', message, passing });
   try {
     const value = await token();
     if (!value) return problem('Your sign-in ended. Reload this page to sign in again.');
-    const res = await fetch(method === 'GET' ? `${CHECK_URL}?after=${after}` : CHECK_URL, {
+    const res = await fetch(method === 'GET' ? `${CHECK_URL}?after=${after}${runId ? `&run_id=${encodeURIComponent(runId)}` : ''}` : CHECK_URL, {
       method,
       headers: { Authorization: `Bearer ${value}` },
       cache: 'no-store',
@@ -81,6 +88,20 @@ export async function askCheck(token: Token, method: 'GET' | 'POST' = 'GET', aft
     return problem('octo can’t try apps right now. Try again later.', res.status >= 500);
   } catch {
     return problem('We couldn’t reach octo. Try again in a minute.', true);
+  }
+}
+
+/** Null when it can't be told: the pages then say nothing about it. */
+export async function askSetup(token: Token): Promise<AppSetup | null> {
+  try {
+    const value = await token();
+    if (!value) return null;
+    const res = await fetch(SETUP_URL, { headers: { Authorization: `Bearer ${value}` }, cache: 'no-store' });
+    if (!res.ok) return null;
+    const setup = (await res.json()) as AppSetup;
+    return setup.url.startsWith('https://github.com/') ? setup : null;
+  } catch {
+    return null;
   }
 }
 
@@ -102,6 +123,15 @@ export function count(number: number, one: string, many = `${one}s`): string {
   return `${number.toLocaleString('en')} ${number === 1 ? one : many}`;
 }
 
+function repeatOf(outcomes: { outcome: string }[]): string {
+  const broke = outcomes.filter((item) => item.outcome === 'broke').length;
+  const works = outcomes.filter((item) => item.outcome === 'works' || item.outcome === 'changed').length;
+  const did = `octo did ${count(outcomes.length, 'thing')} people do again.`;
+  if (broke) return `${did} ${broke} broke.`;
+  if (works === outcomes.length) return `${did} ${works === 1 ? 'It still works.' : 'All still work.'}`;
+  return `${did} ${works} still ${works === 1 ? 'works' : 'work'}.`;
+}
+
 /** The whole check in one sentence. */
 export function outcomeOf(result: Result): string {
   const things = count(result.goals_tried.length, 'thing');
@@ -111,6 +141,7 @@ export function outcomeOf(result: Result): string {
   const questions = unfinished ? ` ${count(unfinished, 'thing isn’t', 'things aren’t')} finished and ${unfinished === 1 ? 'needs' : 'need'} an answer from you.` : '';
   switch (result.status) {
     case 'completed':
+      if (result.kind === 'repeat') return repeatOf(result.outcomes ?? []);
       if (!real.length) return `octo tried ${things} in your app and found nothing broken.${questions}`;
       return `octo tried ${things} in your app and found ${count(real.length, 'problem')}. ${fixed ? `${count(fixed, 'fix', 'fixes')} ready for you.` : 'None are fixed yet.'}${questions}`;
     case 'could_not_start':

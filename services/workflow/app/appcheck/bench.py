@@ -60,13 +60,21 @@ EVENT_CHECKS = ("no_server_error", "no_script_error", "no_missing_page", "no_bro
 
 
 def git(tree: Path, *arguments: str, input_text: str | None = None) -> str:
+    done = _git(tree, arguments, input_text, text=True, errors="replace")
+    return done.stdout
+
+
+def git_bytes(tree: Path, *arguments: str, input_bytes: bytes | None = None) -> bytes:
+    """The same, for file names and contents, which need not be text."""
+    return _git(tree, arguments, input_bytes).stdout
+
+
+def _git(tree: Path, arguments: tuple[str, ...], given: str | bytes | None, **how: Any) -> subprocess.CompletedProcess:
     done = subprocess.run(
         ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.autocrlf=false", *arguments],
         cwd=tree,
-        input=input_text,
+        input=given,
         capture_output=True,
-        text=True,
-        errors="replace",
         check=False,
         env={
             "PATH": "/usr/local/bin:/usr/bin:/bin",
@@ -79,10 +87,12 @@ def git(tree: Path, *arguments: str, input_text: str | None = None) -> str:
             # A fixed date gives the same commit id when the tree is made again.
             "GIT_AUTHOR_DATE": "2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE": "2000-01-01T00:00:00Z",
         },
+        **how,
     )
     if done.returncode != 0:
-        raise PatchError(done.stderr.strip()[:800])
-    return done.stdout
+        error = done.stderr if isinstance(done.stderr, str) else done.stderr.decode(errors="replace")
+        raise PatchError(error.strip()[:800])
+    return done
 
 
 def make_repo(tree: Path) -> str:
@@ -121,6 +131,7 @@ class AppBench:
         self._trails: dict[str, Trail] = {}
         self._copies: list[AppProcess] = []  # to prove a problem on several at once
         self._built: dict[str, dict[str, Any]] = {}  # how the unchanged production build behaves
+        self._stuck: dict[str, int] = {}  # where steps that used to work now get stuck, every time
         self._lock = threading.RLock()
 
     # -- source ------------------------------------------------------------
@@ -339,12 +350,18 @@ class AppBench:
         page: dict[str, Any] = {}
         for index, step in enumerate(steps):
             if step["action"] == "check":
-                if not app.check(step["check"]):
-                    return {"stuck": index, "error": describe_failure(step["check"]), "text": page.get("text", "")[:700]}
+                # A remembered path can end on something that must not happen, such as a crash.
+                kind = step["check"]["kind"]
+                problem = event_problem(kind, page) if kind in EVENT_CHECKS else None
+                if problem or (kind not in EVENT_CHECKS and not app.check(step["check"])):
+                    return {
+                        "stuck": index, "error": problem or describe_failure(step["check"]),
+                        "text": page.get("text", "")[:700], "logs": app.logs()[-1500:],
+                    }
                 continue
             page = app.step(step)
             if not page["done"]:
-                return {"stuck": index, "error": page["error"], "text": page["text"][:700]}
+                return {"stuck": index, "error": page["error"], "text": page["text"][:700], "logs": app.logs()[-1500:]}
         for index, check in enumerate(checks):
             problem = event_problem(check["kind"], page) if check["kind"] in EVENT_CHECKS else None
             if problem or (check["kind"] not in EVENT_CHECKS and not app.check(check)):
@@ -380,13 +397,18 @@ class AppBench:
         if key not in self._built:
             self._built[key] = self._in_production("", steps, checks) or {}
         before = self._built[key]
-        if not before.get("ok") and "failed" not in before:
+        # Stuck where the bug is: then the built app shows the bug, and the change must cure it there too.
+        shows_bug = "failed" in before or ("stuck" in before and before["stuck"] == self._stuck.get(key))
+        if not before.get("ok") and not shows_bug:
             return None, ""
         return False, result.get("error") or result.get("lost") or ""
 
     @_one_at_a_time
-    def confirm(self, steps: Trail, checks: list[dict[str, Any]]) -> dict[str, Any]:
-        """A bug is only real if a fresh copy fails the same way every time."""
+    def confirm(self, steps: Trail, checks: list[dict[str, Any]], stuck: bool = False) -> dict[str, Any]:
+        """A bug is only real if a fresh copy fails the same way every time.
+
+        With `stuck`, getting stuck at the same step every time counts too. That is for
+        steps that are known to have worked: a model's own steps may just be wrong."""
         base = self._app("")
         self._trails.pop("", None)
         while len(self._copies) < REPLAYS - 1:
@@ -404,8 +426,12 @@ class AppBench:
         # Three at once can be too much for a small machine, which says nothing about the app.
         results = [once(base) if "lost" in item else item for item in results]
         first = results[0]
-        same = all("failed" in item and item["failed"] == first["failed"] for item in results) if "failed" in first else False
-        return {"confirmed": same, "times": REPLAYS, **first}
+        how = "stuck" if stuck and "stuck" in first else "failed"
+        same = how in first and all(item.get(how) == first[how] for item in results)
+        if same and how == "stuck":
+            self._stuck[json.dumps([steps, checks], sort_keys=True)] = first["stuck"]
+        lost = next(({"lost": item["lost"]} for item in results if "lost" in item), {})
+        return {"confirmed": same, "times": REPLAYS, **first, **lost}
 
     @_one_at_a_time
     def verify_patch(self, patch: str, steps: Trail, checks: list[dict[str, Any]], healthy: list[Trail],
@@ -458,10 +484,15 @@ class AppBench:
             self._discard(patch)
 
     @_one_at_a_time
-    def close(self) -> dict[str, Any]:
+    def rest(self) -> None:
+        """Stop the running copies but keep the source, so that one machine can hold many commits."""
         self._close_copies()
         for patch in list(self._apps):
             self._discard(patch)
+
+    @_one_at_a_time
+    def close(self) -> dict[str, Any]:
+        self.rest()
         shutil.rmtree(self.workdir, ignore_errors=True)
         return {}
 

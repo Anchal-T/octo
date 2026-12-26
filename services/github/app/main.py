@@ -14,6 +14,8 @@ import httpx
 from agentteam_contracts import (
     AppCheckRequest,
     AppCheckState,
+    AppMap,
+    AppSetup,
     CommitStatusRequest,
     EvidenceCommentRequest,
     GithubActivity,
@@ -37,6 +39,7 @@ from .connections import (
     disconnect_repo,
     get_connection,
     latest_app_check,
+    owns_app_check,
     release_app_check,
     reserve_app_check,
 )
@@ -51,6 +54,7 @@ from .github_checks import (
     read_check,
     runner_router,
     setup_needed,
+    setup_state,
 )
 from .install_verify import (
     InstallVerificationError,
@@ -60,6 +64,7 @@ from .install_verify import (
     verify_installation_and_list_repositories,
     verify_repo_for_installation,
 )
+from .journeys import read_map
 from .memory_client import MemoryClient
 from .poller import Poller
 from .pr_service import (
@@ -565,17 +570,39 @@ def create_app(
             "pr_url": pr.html_url if pr else None,
         }
 
+    @app.get("/v1/connections/me/map", response_model=AppMap)
+    async def read_app_map(request: Request) -> AppMap:
+        """What people do in the signed-in person's app, and on which commits it worked."""
+        active = _runtime(request)
+        record = await _own_connection(request, active)
+        return read_map(active.store, record.repo_id, record.repo_full_name)
+
+    @app.get("/v1/connections/me/setup", response_model=AppSetup)
+    async def read_app_setup(request: Request) -> AppSetup:
+        """Whether the repo's workflow file lets octo work."""
+        active = _runtime(request)
+        record = await _own_connection(request, active)
+        if active.settings.app_checks_run_on != "github":
+            raise HTTPException(status_code=404, detail="checks don't need a file here")
+        async with _reaching_repo():
+            access = await active.repos.access(record.repo_full_name)
+            return await setup_state(access, active.settings.app_check_workflow)
+
     @app.get("/v1/connections/me/check", response_model=AppCheckState | None)
     async def read_app_check(
-        request: Request, after: int = Query(default=0, ge=0)
+        request: Request,
+        after: int = Query(default=0, ge=0),
+        run_id: str | None = Query(default=None, max_length=40),
     ) -> AppCheckState | None:
-        """The latest check of the signed-in person's app, or null before the first.
+        """A check of the signed-in person's app; by default the latest one they asked for.
 
-        `after` leaves out the activity that the page already has.
+        `after` leaves out the activity that the page already has. Null before the first.
         """
         active = _runtime(request)
         record = await _own_connection(request, active)
-        state = await _latest_check(active, record)
+        if run_id is not None and not owns_app_check(active.store, record.repo_id, run_id):
+            raise HTTPException(status_code=404, detail="there is no such check")
+        state = await _check_state(active, record, run_id)
         if state is None:
             return None
         if state.result is not None:
@@ -586,11 +613,11 @@ def create_app(
     async def read_app_check_picture(
         request: Request, seq: int, run_id: str = Query(max_length=40)
     ) -> Response:
-        """The app as octo saw it after one step of the latest check."""
+        """The app as octo saw it after one step of a check."""
         active = _runtime(request)
         record = await _own_connection(request, active)
         picture = None
-        if run_id == latest_app_check(active.store, record.repo_id):
+        if owns_app_check(active.store, record.repo_id, run_id):
             picture = read_picture(active.store, run_id, seq)
         if picture is None:
             raise HTTPException(status_code=404, detail="there is no such picture")
@@ -613,16 +640,10 @@ def create_app(
         on_github = active.settings.app_checks_run_on == "github"
         access: RepoAccess | None = None
         if on_github:
-            try:
+            async with _reaching_repo():
                 access = await active.repos.access(record.repo_full_name)
                 ready = await is_set_up(access)
                 branch = "" if ready else (await access.github.get_repo()).default_branch
-            except RepoNotConnected as error:
-                raise HTTPException(status_code=404, detail=str(error)) from error
-            except GithubFailure as error:
-                if error.outcome.outcome not in {"unavailable", "rate_limited"}:
-                    raise HTTPException(status_code=403, detail=NO_REPO_ACCESS) from error
-                raise _github_error(error) from error
             if not ready:
                 raise HTTPException(
                     status_code=409,
@@ -697,10 +718,30 @@ async def _own_connection(request: Request, active: Runtime) -> RepoConnection:
     return record
 
 
+@asynccontextmanager
+async def _reaching_repo() -> AsyncIterator[None]:
+    """Says plainly why octo can't open a person's repository."""
+    try:
+        yield
+    except RepoNotConnected as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except GithubFailure as error:
+        if error.outcome.outcome not in {"unavailable", "rate_limited"}:
+            raise HTTPException(status_code=403, detail=NO_REPO_ACCESS) from error
+        raise _github_error(error) from error
+
+
 async def _latest_check(
     active: Runtime, record: RepoConnection
 ) -> AppCheckState | None:
-    run_id = latest_app_check(active.store, record.repo_id)
+    """The latest check a person asked for. One at a time holds for these only."""
+    return await _check_state(active, record, None)
+
+
+async def _check_state(
+    active: Runtime, record: RepoConnection, run_id: str | None
+) -> AppCheckState | None:
+    run_id = run_id or latest_app_check(active.store, record.repo_id)
     if run_id is None:
         return None
     on_github = read_check(active.store, run_id)

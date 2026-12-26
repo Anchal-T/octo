@@ -1,5 +1,5 @@
 // Step 3 on /connect/: lets octo try the connected app. Watching it happens on /run/.
-import { askCheck, outcomeOf, type Setup, type Token } from './check-api';
+import { askCheck, askSetup, outcomeOf, type AppSetup, type Setup, type Token } from './check-api';
 import { ROUTES } from './clerk';
 import { el } from './dom';
 
@@ -11,12 +11,15 @@ export function showCheck(root: HTMLElement, token: Token): void {
   const button = root.querySelector<HTMLButtonElement>('#check-start');
   const watch = root.querySelector<HTMLAnchorElement>('#check-watch');
   const detail = root.querySelector<HTMLElement>('#check-detail');
-  if (!step || !state || !status || !results || !button || !watch || !detail) return;
+  const update = root.querySelector<HTMLElement>('#check-update');
+  const app = root.querySelector<HTMLAnchorElement>('#check-app');
+  if (!step || !state || !status || !results || !button || !watch || !detail || !update || !app) return;
 
   detail.hidden = false;
   step.classList.replace('connect__step--later', 'connect__step--now');
   step.setAttribute('aria-current', 'step');
   watch.href = ROUTES.run;
+  app.href = ROUTES.app;
 
   function offer(label: string, watchLabel: string | null, canStart = true): void {
     watch!.hidden = watchLabel === null;
@@ -42,6 +45,14 @@ export function showCheck(root: HTMLElement, token: Token): void {
     offer('i’ve added it, try my app', null);
   }
 
+  // An older file only lets octo work when someone asks it to.
+  async function offerUpdate(): Promise<void> {
+    const setup = await askSetup(token);
+    if (setup?.state !== 'update') return;
+    update!.replaceChildren(...updateNotice(setup));
+    update!.hidden = false;
+  }
+
   async function load(method: 'GET' | 'POST'): Promise<void> {
     // The steps themselves are for /run/, so none are asked for here.
     const answer = await askCheck(token, method, 1_000_000);
@@ -62,6 +73,7 @@ export function showCheck(root: HTMLElement, token: Token): void {
       status!.textContent = 'octo is trying your app right now.';
       offer('', 'watch octo work', false);
     } else {
+      app!.hidden = false;
       state!.textContent = answer.check.result.status === 'completed' ? 'done' : '';
       status!.textContent = outcomeOf(answer.check.result);
       offer('try it again', 'see what octo did');
@@ -74,4 +86,35 @@ export function showCheck(root: HTMLElement, token: Token): void {
     void load('POST');
   });
   void load('GET');
+  void offerUpdate();
+}
+
+function updateNotice(setup: AppSetup): HTMLElement[] {
+  const file = el('pre', 'connect__log', setup.content);
+  file.tabIndex = 0;
+  file.setAttribute('aria-label', `the new ${setup.path}`);
+  const copy = el('button', 'btn btn--secondary btn--sm', 'copy the file');
+  copy.type = 'button';
+  const said = el('span', 'connect__copied');
+  said.setAttribute('role', 'status');
+  copy.addEventListener('click', () => {
+    void navigator.clipboard.writeText(setup.content).then(
+      () => { said.textContent = 'Copied.'; },
+      () => {
+        window.getSelection()?.selectAllChildren(file);
+        said.textContent = 'Couldn’t copy. The text is selected, copy it yourself.';
+      },
+    );
+  });
+  const edit = el('a', 'btn btn--secondary btn--sm', 'edit the file on github');
+  edit.href = setup.url;
+  edit.target = '_blank';
+  edit.rel = 'noopener';
+  return [
+    el('h2', 'connect__update-title', 'octo can’t see your pushes yet'),
+    el('p', 'connect__update-why',
+      `Replace ${setup.path} with this, and octo tries your app after every push and on pull requests. On a public repo GitHub’s minutes are free. A private repo uses yours.`),
+    file,
+    el('div', 'connect__update-actions', copy, edit, said),
+  ];
 }

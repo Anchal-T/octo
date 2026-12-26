@@ -26,7 +26,7 @@ function htmlIncludes(): Plugin {
 // Clerk's own links drop the trailing slash (`/sign-up`), and Vite's dev and
 // preview servers only serve the page at `/sign-up/`. Redirect the bare paths
 // there, as Vercel does with `trailingSlash: true` in vercel.json.
-const PAGES = ['/sign-in', '/sign-up', '/connect', '/run'];
+const PAGES = ['/sign-in', '/sign-up', '/connect', '/run', '/app'];
 function trailingSlash(): Plugin {
   const redirect = (req: { url?: string }, res: { statusCode: number; setHeader(k: string, v: string): void; end(): void }, next: () => void) => {
     const [path, rest = ''] = (req.url ?? '').split(/(?=[?#])/);
@@ -74,6 +74,7 @@ export default defineConfig({
         signUp: resolve(rootDir, 'sign-up/index.html'),
         connect: resolve(rootDir, 'connect/index.html'),
         run: resolve(rootDir, 'run/index.html'),
+        app: resolve(rootDir, 'app/index.html'),
       },
     },
   },

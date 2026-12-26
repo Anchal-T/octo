@@ -98,7 +98,7 @@ def test_v1_fixture_migrates_to_v2_with_admission_and_attempted_comments(tmp_pat
     assert store.count_admitted_since(NOW - timedelta(hours=1)) == 1
     with store.connection() as connection:
         assert (
-            connection.execute("SELECT version FROM schema_version").fetchone()[0] == 4
+            connection.execute("SELECT version FROM schema_version").fetchone()[0] == 5
         )
         admission = connection.execute(
             "SELECT issue_key, attempt, admitted_at FROM admission"
@@ -215,9 +215,9 @@ def test_store_refuses_a_newer_schema_version(tmp_path):
     path = str(tmp_path / "github.sqlite")
     Store(path)
     with sqlite3.connect(path) as connection:
-        connection.execute("UPDATE schema_version SET version = 5")
+        connection.execute("UPDATE schema_version SET version = 6")
 
-    with pytest.raises(SchemaVersionError, match="5"):
+    with pytest.raises(SchemaVersionError, match="6"):
         Store(path)
 
 
@@ -315,3 +315,30 @@ def test_v4_migration_failure_leaves_version_3_usable(tmp_path, monkeypatch):
             Store(path)
 
     assert Store(path).get_pull_request(5).branch == "agent/x"
+
+
+def test_a_version_4_file_gets_the_new_columns_and_keeps_its_checks(tmp_path):
+    path = str(tmp_path / "github.sqlite")
+    with sqlite3.connect(path) as connection:
+        connection.executescript(
+            """
+            CREATE TABLE schema_version (version INTEGER NOT NULL);
+            INSERT INTO schema_version VALUES (4);
+            CREATE TABLE app_checks (
+                run_id TEXT PRIMARY KEY, repo_id INTEGER NOT NULL, day TEXT NOT NULL, number INTEGER NOT NULL);
+            CREATE TABLE app_check_run (
+                run_id TEXT PRIMARY KEY, stage TEXT NOT NULL, github_run TEXT, result_json TEXT,
+                updated_at TEXT NOT NULL);
+            INSERT INTO app_checks VALUES ('r2-20261106-1', 2, '20261106', 1);
+            INSERT INTO app_check_run VALUES ('r2-20261106-1', 'done', '5', NULL, '2026-11-06T12:00:00+00:00');
+            """
+        )
+
+    store = Store(path)
+
+    with store.connection() as connection:
+        assert connection.execute("SELECT version FROM schema_version").fetchone()[0] == 5
+        check = connection.execute("SELECT * FROM app_checks").fetchone()
+        assert (check["kind"], check["models_used"]) == ("explore", 0)
+        assert connection.execute("SELECT event FROM app_check_run").fetchone()[0] == "repository_dispatch"
+        assert connection.execute("SELECT COUNT(*) FROM app_journey").fetchone()[0] == 0

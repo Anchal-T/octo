@@ -116,13 +116,22 @@ def connection_for_repo(store: Store, repo_full_name: str) -> RepoConnection | N
 
 
 def latest_app_check(store: Store, repo_id: int) -> str | None:
-    """The run id of the last check started for this repo."""
+    """The run id of the last check a person started for this repo."""
     with store.connection() as connection:
         row = connection.execute(
-            "SELECT run_id FROM app_checks WHERE repo_id = ? ORDER BY day DESC, number DESC LIMIT 1",
+            "SELECT run_id FROM app_checks WHERE repo_id = ? AND kind = 'explore' "
+            "ORDER BY day DESC, number DESC LIMIT 1",
             (repo_id,),
         ).fetchone()
     return None if row is None else str(row["run_id"])
+
+
+def owns_app_check(store: Store, repo_id: int, run_id: str) -> bool:
+    with store.connection() as connection:
+        row = connection.execute(
+            "SELECT 1 FROM app_checks WHERE run_id = ? AND repo_id = ?", (run_id, repo_id)
+        ).fetchone()
+    return row is not None
 
 
 def reserve_app_check(
@@ -133,7 +142,7 @@ def reserve_app_check(
     with store.connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
         used = connection.execute(
-            "SELECT COUNT(*) FROM app_checks WHERE repo_id = ? AND day = ?",
+            "SELECT COUNT(*) FROM app_checks WHERE repo_id = ? AND day = ? AND kind = 'explore'",
             (repo_id, day),
         ).fetchone()[0]
         if used >= per_day:

@@ -141,6 +141,23 @@ _MIGRATE_V2_TO_V3 = (
 )
 
 
+# What version 5 added to tables an older file may already have. A table that is
+# missing altogether is made by schema.sql.
+_V5_COLUMNS = {
+    "app_checks": (
+        "kind TEXT NOT NULL DEFAULT 'explore'",
+        "models_used INTEGER NOT NULL DEFAULT 0",
+    ),
+    "app_check_run": (
+        "event TEXT NOT NULL DEFAULT 'repository_dispatch'",
+        "commit_sha TEXT",
+        "pull_request INTEGER",
+        "goals_json TEXT",
+        "opened_at TEXT",
+    ),
+}
+
+
 def _capture_script() -> str:
     """Temporary triggers that note the key of every row a connection really changes."""
     parts = ["CREATE TEMP TABLE changed_row (tbl TEXT, key TEXT);"]
@@ -256,7 +273,10 @@ class Store:
                 version = 3
             if version == 3:
                 self._migrate_v3_to_v4(connection)
-            elif version is not None and version != 4:
+                version = 4
+            if version == 4:
+                self._migrate_v4_to_v5(connection)
+            elif version is not None and version != 5:
                 raise SchemaVersionError(
                     f"unsupported GitHub schema version: {[version]}"
                 )
@@ -265,8 +285,8 @@ class Store:
                 "SELECT version FROM schema_version"
             ).fetchall()
             if not versions:
-                connection.execute("INSERT INTO schema_version(version) VALUES (4)")
-            elif len(versions) != 1 or versions[0]["version"] != 4:
+                connection.execute("INSERT INTO schema_version(version) VALUES (5)")
+            elif len(versions) != 1 or versions[0]["version"] != 5:
                 value = [row["version"] for row in versions]
                 raise SchemaVersionError(f"unsupported GitHub schema version: {value}")
 
@@ -745,6 +765,20 @@ class Store:
             raise
         finally:
             connection.execute("PRAGMA foreign_keys=ON")
+
+    def _migrate_v4_to_v5(self, connection: sqlite3.Connection) -> None:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            for table, columns in _V5_COLUMNS.items():
+                here = {row["name"] for row in connection.execute(f"PRAGMA table_info({table})")}
+                for column in columns:
+                    if here and column.split()[0] not in here:
+                        connection.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
+            connection.execute("UPDATE schema_version SET version = 5")
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
 
     @staticmethod
     def _schema_version(connection: sqlite3.Connection) -> int | None:

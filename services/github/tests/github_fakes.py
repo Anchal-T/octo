@@ -401,7 +401,10 @@ class FakeGithub:
                 return httpx.Response(
                     200,
                     headers=response_headers,
-                    json={"sha": sha, "tree": {"sha": commit["tree"]}},
+                    json={
+                        "sha": sha, "tree": {"sha": commit["tree"]},
+                        "parents": [{"sha": parent} for parent in commit.get("parents", [])],
+                    },
                 )
             return httpx.Response(404, headers=response_headers, json={})
 

@@ -41,7 +41,7 @@ def test_store_initializes_schema_version_and_round_trips_issue(tmp_path):
     assert store.count_admitted_since(NOW - timedelta(hours=12)) == 1
     with store.connection() as connection:
         assert (
-            connection.execute("SELECT version FROM schema_version").fetchone()[0] == 4
+            connection.execute("SELECT version FROM schema_version").fetchone()[0] == 5
         )
 
     store.set_meta("repo_id", "100")
@@ -52,9 +52,9 @@ def test_store_refuses_an_unknown_schema_version(tmp_path):
     path = str(tmp_path / "github.sqlite")
     Store(path)
     with sqlite3.connect(path) as connection:
-        connection.execute("UPDATE schema_version SET version = 5")
+        connection.execute("UPDATE schema_version SET version = 6")
 
-    with pytest.raises(SchemaVersionError, match="5"):
+    with pytest.raises(SchemaVersionError, match="6"):
         Store(path)
 
 

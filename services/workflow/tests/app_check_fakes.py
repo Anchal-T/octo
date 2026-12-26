@@ -66,6 +66,8 @@ class FakeApp:
     flaky:  the note is lost, except on the fifth start
     dead:   it also has a “send” button that nothing is connected to
     devonly: adding a note works, but not once the app is built for production
+    renamed: the “add” button is now called “save”
+    gone:    there is no button to add a note any more
     """
 
     starts = 0
@@ -86,8 +88,19 @@ class FakeApp:
             raise AppStartError("the app did not start: example log")
         self.saved, self.shown, self.typed = [], [], ""
 
+    def button(self):
+        if "gone" in self.words:
+            return []
+        name = "save" if "renamed" in self.words else "add"
+        return [{"ref": 2, "role": "button", "name": name, "selector": f"[id={name}]"}]
+
     def step(self, step):
         events = []
+        if step.get("name") == "boom":
+            raise RuntimeError("example failure inside octo")
+        there = [item["selector"] for item in self.button()]
+        if step["action"] == "click" and step["name"] in {"add", "save"} and step["selector"] not in there:
+            return {"done": False, "error": "there is no such control", "text": "\n".join(self.shown), "events": []}
         if step["action"] == "fill":
             self.typed = step["value"]
         elif step["name"] == "send" if step["action"] == "click" else False:
@@ -106,7 +119,7 @@ class FakeApp:
             "more_elements": 0, "broken_images": [], "events": events,
             "elements": [
                 {"ref": 1, "role": "textbox", "name": "note", "selector": "[id=note]"},
-                {"ref": 2, "role": "button", "name": "add", "selector": "[id=add]"},
+                *self.button(),
                 *([{"ref": 3, "role": "button", "name": "send", "selector": "[id=send]", "idle": "wired" not in self.words}]
                   if "dead" in self.words else []),
             ],

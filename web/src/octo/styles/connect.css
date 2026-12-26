@@ -178,3 +178,11 @@
   .connect__step-title { font-size: var(--text-md); }
   .connect__step-note { padding: var(--space-sm); }
 }
+
+/* The newer workflow file, when the one in the repo can't see pushes. */
+#check-detail .connect__actions { justify-content: flex-start; }
+#check-update { width: 100%; display: grid; gap: var(--space-sm); padding-top: var(--space-sm); border-top: 1px solid var(--rule); margin-top: var(--space-xs); }
+.connect__update-title { font-size: var(--text-md); font-weight: 600; }
+.connect__update-why { font-size: var(--text-sm); color: var(--muted); overflow-wrap: anywhere; }
+.connect__update-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); }
+.connect__copied { font-size: var(--text-sm); color: var(--muted); }

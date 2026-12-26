@@ -4,6 +4,7 @@ Only GitHub and the model are stand-ins.
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -33,19 +34,14 @@ def _ready():
 pytestmark = pytest.mark.skipif(not _ready(), reason=f"needs Docker and the {TOOLS_IMAGE} image")
 
 
-def test_the_real_command_fixes_a_real_app(tmp_path):
-    folder = tmp_path / "checkout"
-    shutil.copytree(APPS / "todo", folder)
-    head = make_repo(folder)
-    world = GithubWorld(tmp_path, answers=TODO_ANSWERS)
-    world.shop.refs["heads/main"] = head
-    assert asyncio.run(world.website("POST")).status_code == 202
-
+@contextlib.contextmanager
+def served(world, claims):
+    """The backend and GitHub's token service on a real port."""
     outer = FastAPI()
 
     @outer.get("/identity")
     def token(audience: str):
-        return {"value": identity(aud=audience)}
+        return {"value": identity(aud=audience, **claims)}
 
     outer.mount("/", world.app)
     with socket.socket() as free:
@@ -59,19 +55,34 @@ def test_the_real_command_fixes_a_real_app(tmp_path):
     )
     server.start()
     try:
-        done = subprocess.run(
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        loop.call_soon_threadsafe(stop.set)
+        server.join(20)
+
+
+def run_the_command(world, folder, env, **claims):
+    with served(world, claims) as address:
+        return subprocess.run(
             [sys.executable, "-m", "services.workflow.app.appcheck.on_github", str(folder)],
             cwd=Path(__file__).parents[2], capture_output=True, text=True, timeout=400, check=False,
             env={
                 **{name: os.environ[name] for name in ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT") if name in os.environ},
-                "OCTO_RUN_ID": RUN, "OCTO_BACKEND": f"http://127.0.0.1:{port}",
-                "ACTIONS_ID_TOKEN_REQUEST_URL": f"http://127.0.0.1:{port}/identity?v=1",
-                "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "example-request-secret",
+                "OCTO_BACKEND": address, "ACTIONS_ID_TOKEN_REQUEST_URL": f"{address}/identity?v=1",
+                "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "example-request-secret", **env,
             },
         )
-    finally:
-        loop.call_soon_threadsafe(stop.set)
-        server.join(20)
+
+
+def test_the_real_command_fixes_a_real_app(tmp_path):
+    folder = tmp_path / "checkout"
+    shutil.copytree(APPS / "todo", folder)
+    head = make_repo(folder)
+    world = GithubWorld(tmp_path, answers=TODO_ANSWERS)
+    world.shop.refs["heads/main"] = head
+    assert asyncio.run(world.website("POST")).status_code == 202
+
+    done = run_the_command(world, folder, {"OCTO_RUN_ID": RUN})
     assert done.returncode == 0, done.stdout + done.stderr
     [pull] = world.shop.pulls.values()
     assert pull["draft"] is True

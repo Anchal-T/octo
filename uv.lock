@@ -121,6 +121,7 @@ dependencies = [
     { name = "hypercorn" },
     { name = "psycopg", extra = ["binary"] },
     { name = "pyjwt", extra = ["crypto"] },
+    { name = "pyyaml" },
 ]
 
 [package.metadata]
@@ -132,6 +133,7 @@ requires-dist = [
     { name = "hypercorn", specifier = ">=0.17,<1" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2,<4" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.8,<3" },
+    { name = "pyyaml", specifier = ">=6,<7" },
 ]
 
 [[package]]

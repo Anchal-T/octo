@@ -10,10 +10,15 @@ import { facts, findingBlock, goalRows, Journal, letGo, questionBlock, STAGE_TIT
 const POLL_MS = 2500;
 const MISSES_ALLOWED = 20; // octo's backend may restart during a check
 const ORDER = ['starting_app', 'using_app', 'confirming', 'fixing'];
+// A repeat always starts and repeats; the rest only when something stopped working.
+const AFTER_REPEAT = ['searching', 'confirming', 'fixing'];
+const RUN_ID = /^[a-z0-9][a-z0-9-]{2,39}$/;
 const NOW: Record<string, string> = {
   waiting_for_github: 'Waiting for GitHub to start a machine',
   starting_app: 'Building a private copy of your app',
   using_app: 'Using your app like a person would',
+  repeating: 'Doing what people do again',
+  searching: 'Finding the commit that broke it',
   confirming: 'Making sure what it found is real',
   fixing: 'Fixing what’s broken, then trying it again',
 };
@@ -119,11 +124,17 @@ class RunPage {
 
     this.part('player').dataset.log = String(result?.status === 'could_not_start');
     this.player.add(fresh);
-    this.player.wait(this.waiting(result), result ? '' : 'Next, octo looks at every page and picks what to try');
+    this.player.wait(this.waiting(result), result ? ''
+      : this.repeat ? 'Next, octo does what people do in your app again' : 'Next, octo looks at every page and picks what to try');
     this.player.update(live);
     this.stages();
     this.records(fresh, result);
     this.tick();
+  }
+
+  private get repeat(): boolean {
+    const { kind, result, stage } = this.check;
+    return kind === 'repeat' || result?.kind === 'repeat' || stage === 'repeating' || stage === 'searching';
   }
 
   private waiting(result: Result | null): string {
@@ -141,24 +152,33 @@ class RunPage {
     const started = new Map<string, number>();
     for (const item of this.activity) if (item.kind === 'stage') started.set(item.text, Date.parse(item.at));
     const told = started.size > 0;
+    let order = ORDER;
+    if (this.repeat) {
+      // In the order they happened: octo may make sure before it looks for the commit.
+      const later = [...new Set([...started.keys(), stage])].filter((name) => AFTER_REPEAT.includes(name));
+      order = ['starting_app', 'repeating', ...later];
+    }
     // A check that ended early stops at the last step it reached.
-    const reached = result ? Math.max(-1, ...ORDER.map((name, at) => (started.has(name) ? at : -1))) : ORDER.indexOf(stage);
+    const reached = result ? Math.max(-1, ...order.map((name, at) => (started.has(name) ? at : -1))) : order.indexOf(stage);
     const complete = result?.status === 'completed';
     const about = this.about();
-    const cells = ORDER.map((name, at) => {
+    const cells = order.map((name, at) => {
       const done = complete || at < reached;
       const state = done ? 'done' : at === reached ? (result ? 'stopped' : 'now') : 'later';
       const from = started.get(name);
-      const next = started.get(ORDER[at + 1] ?? 'done') ?? started.get('done');
+      const next = started.get(order[at + 1] ?? 'done') ?? started.get('done');
       const time = from && next ? duration(next - from) : '';
       const note = state === 'stopped' ? 'stopped here' : state === 'later' ? '' : about[name];
       return this.stage(STAGE_TITLES[name], state, note, time);
     });
-    const fixes = result?.findings.filter((item) => item.pr_url).length ?? 0;
-    cells.push(this.stage('Hand it to you', complete ? 'done' : 'later',
-      complete ? (fixes ? `${count(fixes, 'pull request')} to review` : 'nothing to review') : '', ''));
+    if (!this.repeat) {
+      const fixes = result?.findings.filter((item) => item.pr_url).length ?? 0;
+      cells.push(this.stage('Hand it to you', complete ? 'done' : 'later',
+        complete ? (fixes ? `${count(fixes, 'pull request')} to review` : 'nothing to review') : '', ''));
+    }
     const list = this.part('stages');
     list.hidden = Boolean(result) && !told;
+    list.style.setProperty('--stages', String(cells.length));
     list.replaceChildren(...cells);
   }
 
@@ -178,6 +198,8 @@ class RunPage {
     return {
       starting_app: of('app')[0]?.text ?? '',
       using_app: `${count(of('step').length, 'step')} for ${count(of('goal').length, 'goal')}`,
+      repeating: count(of('step').length, 'step'),
+      searching: '',
       confirming: decided.length ? `${count(bugs, 'real problem')} of ${decided.length}` : 'nothing to check',
       fixing: of('fixing').length ? `${fixed} of ${of('fixing').length} fixed` : 'nothing to fix',
     };
@@ -221,13 +243,24 @@ class RunPage {
   }
 }
 
+/** The check named in the address, if it names one octo could have made. */
+function askedRun(): string | null {
+  const run = new URLSearchParams(window.location.search).get('run');
+  return run && RUN_ID.test(run) ? run : null;
+}
+
 async function watch(token: Token): Promise<void> {
+  let runId = askedRun();
   let page: RunPage | null = null;
   let misses = 0;
 
   async function again(): Promise<void> {
     const answer = await askCheck(token, 'POST');
-    if (answer.kind === 'check') await look();
+    if (answer.kind === 'check') {
+      if (runId) window.history.replaceState(null, '', ROUTES.run); // the new check, not the one named before
+      runId = null;
+      await look();
+    }
     else if (answer.kind === 'problem') {
       page?.close();
       page = null;
@@ -236,7 +269,7 @@ async function watch(token: Token): Promise<void> {
   }
 
   async function look(): Promise<void> {
-    const answer = await askCheck(token, 'GET', page?.after ?? 0);
+    const answer = await askCheck(token, 'GET', page?.after ?? 0, runId);
     if (answer.kind === 'problem') {
       misses += 1;
       if (page && answer.passing && misses <= MISSES_ALLOWED) window.setTimeout(() => void look(), POLL_MS);
@@ -244,6 +277,10 @@ async function watch(token: Token): Promise<void> {
       return;
     }
     misses = 0;
+    if (runId && (answer.kind === 'not_connected' || (answer.kind === 'check' && !answer.check))) {
+      empty('octo doesn’t have that check', 'It may be an old one, or from another repo.', linkTo(ROUTES.run, 'see the latest check'));
+      return;
+    }
     if (answer.kind !== 'check' || !answer.check) {
       const connected = answer.kind === 'check';
       empty(
