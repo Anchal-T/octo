@@ -66,6 +66,8 @@ def git(tree: Path, *arguments: str, input_text: str | None = None) -> str:
             "PATH": "/usr/local/bin:/usr/bin:/bin",
             "HOME": str(tree),
             "GIT_CONFIG_NOSYSTEM": "1",
+            # HOME is the app's folder, and its .gitconfig could name commands to run.
+            "GIT_CONFIG_GLOBAL": "/dev/null",
             "GIT_AUTHOR_NAME": "octo", "GIT_AUTHOR_EMAIL": "octo@localhost",
             "GIT_COMMITTER_NAME": "octo", "GIT_COMMITTER_EMAIL": "octo@localhost",
             # A fixed date gives the same commit id when the tree is made again.

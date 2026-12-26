@@ -10,7 +10,7 @@ import pytest
 
 from services.workflow.app import app_check_run
 from services.workflow.app.app_check_run import unpack
-from services.workflow.app.appcheck.bench import AppBench, git
+from services.workflow.app.appcheck.bench import AppBench, git, make_repo
 from services.workflow.app.appcheck.explore import (
     Cap,
     Controls,
@@ -284,3 +284,16 @@ def test_start_and_status_need_the_shared_token(monkeypatch):
         assert asyncio.run(call(method, {})) == 503
         monkeypatch.setattr(app_check_run, "config", app_check_run.AppCheckSettings(enabled=True, internal_token="example"))
         assert asyncio.run(call(method, {"X-Octo-Internal": "wrong"})) == 401
+
+
+def test_an_apps_own_git_settings_never_run_anything(tmp_path):
+    tree, ran = tmp_path / "app", tmp_path / "ran"
+    (tree / ".config/git").mkdir(parents=True)
+    settings = f'[core]\n\tfsmonitor = "touch {ran}; false"\n[filter "x"]\n\tclean = "touch {ran}; cat"\n'
+    (tree / ".gitconfig").write_text(settings)
+    (tree / ".config/git/config").write_text(settings)
+    (tree / ".gitattributes").write_text("* filter=x\n")
+    (tree / "app.txt").write_text("hello\n")
+    make_repo(tree)
+    git(tree, "status")
+    assert not ran.exists()
