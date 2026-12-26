@@ -1,0 +1,233 @@
+# Lean stack: one Python container instead of memory, workflow, github and gateway.
+#
+#   docker compose -f deploy/compose.yaml -f deploy/compose.lean.yaml up -d --build
+#
+# The backend container serves the same apps on the same ports, and answers to the
+# network names memory, workflow and github, so no URL changes (Restate still
+# registers http://workflow:8002/restate/v1). The gateway is opt-in:
+#   BACKEND_APPS=memory,workflow,github,gateway
+#
+# Index before you run. The backend only reads SCIP indexes (SCIP_INDEX_MODE=cache_only),
+# so the 285 MiB Node process never runs next to the services. Build them with the
+# one-shot indexer, which needs neither XTDB nor Restate and exits when done:
+#   docker compose -f deploy/compose.yaml -f deploy/compose.lean.yaml --profile index \
+#     run --rm --no-deps indexer --fetch origin/HEAD --recent 25
+#
+# To run the services as separate containers again, leave this file out.
+#
+# KEEP IN SYNC with the memory, workflow and github services in compose.yaml:
+# deploy/tests/test_compose_lean.py fails when a variable or mount is missing here.
+#
+# All four apps share one process and one set of secrets. Model-written code never
+# runs here; it runs in the sandbox containers that the workflow starts.
+services:
+  memory:
+    profiles: !override ["split"]
+  workflow:
+    profiles: !override ["split"]
+  github:
+    profiles: !override ["split"]
+  gateway:
+    profiles: !override ["split"]
+
+  restate-deploy:
+    depends_on: !override
+      restate:
+        condition: service_started
+      backend:
+        condition: service_healthy
+
+  backend:
+    image: agentteam-backend:lean
+    build:
+      context: ..
+      dockerfile: deploy/runner/Dockerfile
+    networks:
+      default:
+        aliases:
+          - memory
+          - workflow
+          - github
+    environment:
+      BACKEND_APPS: ${BACKEND_APPS:-memory,workflow,github}
+      GITHUB_MODE: ${GITHUB_MODE:-poll}
+      # --- memory ---
+      XTDB_HOST: xtdb
+      SCIP_REPO_PATH: /var/lib/memory/sqlparse
+      SCIP_PROJECT_NAME: sqlparse
+      SCIP_CACHE_DIR: /scip-cache
+      APP_NAMESPACE_DIR: /var/lib/app-namespace
+      MEMORY_REPO_REMOTE: https://github.com/Anchal-T/sqlparse.git
+      FACT_USER_REPORT_TTL_COMMITS: ${FACT_USER_REPORT_TTL_COMMITS:-50}
+      FACT_USER_REPORT_HALF_LIFE_DAYS: ${FACT_USER_REPORT_HALF_LIFE_DAYS:-30}
+      FACT_MIN_EFFECTIVE_CONFIDENCE: ${FACT_MIN_EFFECTIVE_CONFIDENCE:-0.6}
+      FACT_USER_REPORT_INITIAL_CONFIDENCE: ${FACT_USER_REPORT_INITIAL_CONFIDENCE:-0.8}
+      # scip-python peaks near 340 MiB on sqlparse and aborts below 128. 384 leaves room
+      # and stops V8 sizing its heap from the host's RAM.
+      SCIP_NODE_MAX_OLD_SPACE_MB: ${SCIP_NODE_MAX_OLD_SPACE_MB:-384}
+      # A 1 MiB young generation cuts the peak by about 45 MiB for about a second per
+      # index; the extracted definitions are identical.
+      SCIP_NODE_SEMI_SPACE_MB: ${SCIP_NODE_SEMI_SPACE_MB:-1}
+      # The running backend reads indexes and never starts Node. Build them first with the
+      # `indexer` service (see the header). A missing index answers 503 index_not_ready on
+      # push and rejects fact proposals at round commit; it does not start scip-python.
+      SCIP_INDEX_MODE: ${SCIP_INDEX_MODE:-cache_only}
+      # --- workflow ---
+      MEMORY_URL: http://memory:8001
+      RESTATE_INGRESS: http://restate:8080
+      RESTATE_ADMIN_URL: http://restate:9070
+      GITHUB_URL: http://github:8003
+      MODEL_AUTHORITY_PROFILE: compose
+      MODEL_REQUIRE_POOL_KEYS: "true"
+      TRIAGER_POOL: ${TRIAGER_POOL:-groq}
+      TRIAGER_MODEL:
+      TRIAGER_MAX_TOKENS:
+      TRIAGER_PROMPT_TOKEN_CAP:
+      TRIAGER_TIMEOUT_S:
+      TRIAGER_EXPECTED_GENERATION_S:
+      TRIAGER_WAIT_CAP_S: ${TRIAGER_WAIT_CAP_S:-7200}
+      REPRODUCER_POOL: ${REPRODUCER_POOL:-groq}
+      REPRODUCER_MODEL:
+      REPRODUCER_MAX_TOKENS:
+      REPRODUCER_PROMPT_TOKEN_CAP:
+      REPRODUCER_TIMEOUT_S:
+      REPRODUCER_EXPECTED_GENERATION_S:
+      REPRODUCER_TURN_CAP: ${REPRODUCER_TURN_CAP:-10}
+      FIXER_POOL: ${FIXER_POOL:-groq}
+      FIXER_MODEL:
+      FIXER_MAX_TOKENS:
+      FIXER_PROMPT_TOKEN_CAP:
+      FIXER_TIMEOUT_S:
+      FIXER_EXPECTED_GENERATION_S:
+      FIXER_TURN_CAP: ${FIXER_TURN_CAP:-8}
+      FIXER_MAX_ATTEMPTS: ${FIXER_MAX_ATTEMPTS:-2}
+      TESTER_POOL: ${TESTER_POOL:-groq}
+      TESTER_MODEL:
+      TESTER_MAX_TOKENS:
+      TESTER_PROMPT_TOKEN_CAP:
+      TESTER_TIMEOUT_S:
+      TESTER_EXPECTED_GENERATION_S:
+      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-agentteam-sandbox:py312}
+      SANDBOX_REPO_PATH: /repos/sandbox-repo
+      SANDBOX_CHECKPOINT_DIR: /var/lib/agent-team/checkpoints
+      SANDBOX_NETWORK: ${SANDBOX_NETWORK:-none}
+      SANDBOX_CMD_TIMEOUT_S: ${SANDBOX_CMD_TIMEOUT_S:-60}
+      # sqlparse's whole suite peaks at 67 MiB in a sandbox; 256m is four times that.
+      SANDBOX_MEMORY: ${SANDBOX_MEMORY:-256m}
+      # App checks, off by default. Build the browser image first, see compose.yaml.
+      APP_CHECKS_ENABLED: ${APP_CHECKS_ENABLED:-false}
+      OCTO_INTERNAL_TOKEN: ${OCTO_INTERNAL_TOKEN:-}
+      APP_CHECK_WORKDIR: /var/lib/agent-team/app-checks
+      APP_CHECK_GOALS: ${APP_CHECK_GOALS:-}
+      APP_CHECK_TURNS: ${APP_CHECK_TURNS:-}
+      APP_CHECK_FIXES: ${APP_CHECK_FIXES:-}
+      GROQ_BASE_URL:
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_RESET_TZ:
+      GROQ_RPM:
+      GROQ_TPM:
+      GROQ_RPD:
+      GROQ_TPD:
+      MODELS_ALLOWED_HOSTS: ${MODELS_ALLOWED_HOSTS:-}
+      MODELS_FREE_HOSTS: ${MODELS_FREE_HOSTS:-}
+      MODEL_POOLS_FILE: ${MODEL_POOLS_FILE:-}
+      MODELS_SQLITE_PATH: /var/lib/agent-team/models/models.sqlite
+      MODELS_BUSY_TIMEOUT_MS: ${MODELS_BUSY_TIMEOUT_MS:-5000}
+      MODELS_BUDGET_MODE: ${MODELS_BUDGET_MODE:-p1_estimate}
+      # --- github ---
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      GITHUB_APP_ID: ${GITHUB_APP_ID:-}
+      GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}
+      GITHUB_APP_INSTALLATION_ID: ${GITHUB_APP_INSTALLATION_ID:-}
+      GITHUB_APP_CLIENT_ID: ${GITHUB_APP_CLIENT_ID:-}
+      GITHUB_APP_CLIENT_SECRET: ${GITHUB_APP_CLIENT_SECRET:-}
+      CLERK_JWKS_URL: ${CLERK_JWKS_URL:-}
+      CLERK_ISSUER: ${CLERK_ISSUER:-}
+      GITHUB_APPROVERS: ${GITHUB_APPROVERS:-}
+      GITHUB_WORKFLOW_VERSION: ${GITHUB_WORKFLOW_VERSION:-v2}
+      GITHUB_REPO: ${GITHUB_REPO:-}
+      WORKFLOW_URL: http://workflow:8002
+      GITHUB_SQLITE_PATH: /var/lib/agent-team/github/github.sqlite
+      GITHUB_POLL_INTERVAL_S: ${GITHUB_POLL_INTERVAL_S:-60}
+      GITHUB_MAX_STARTS_PER_CYCLE: ${GITHUB_MAX_STARTS_PER_CYCLE:-1}
+      GITHUB_MAX_STARTS_PER_DAY: ${GITHUB_MAX_STARTS_PER_DAY:-10}
+      GITHUB_BODY_MAX_CHARS: ${GITHUB_BODY_MAX_CHARS:-8000}
+      GITHUB_PROCESS_OWN_ISSUES: ${GITHUB_PROCESS_OWN_ISSUES:-false}
+      # --- gateway (used only when BACKEND_APPS includes it) ---
+      GATEWAY_PUBLIC_REPO: ${GATEWAY_PUBLIC_REPO:-Anchal-T/sqlparse}
+      GATEWAY_ALLOWED_ORIGINS: "${GATEWAY_ALLOWED_ORIGINS:-http://localhost:5173,http://localhost:4173}"
+      GATEWAY_CACHE_S: ${GATEWAY_CACHE_S:-30}
+      GATEWAY_UPSTREAM_TIMEOUT_S: ${GATEWAY_UPSTREAM_TIMEOUT_S:-5}
+    # Pool keys come only through env_file, as in the workflow service: an
+    # `environment` entry would override a MODEL_POOLS_ENV_FILE key even when empty.
+    env_file:
+      - model-pool-key-names.env
+      - ${MODEL_POOLS_ENV_FILE:-/dev/null}
+    volumes:
+      - ../repos/sqlparse:/repos/sqlparse-src:ro
+      - memory-repo:/var/lib/memory
+      - scip-cache:/scip-cache
+      - app-namespace:/var/lib/app-namespace
+      - models-data:/var/lib/agent-team/models
+      - sandbox-checkpoints:/var/lib/agent-team/checkpoints
+      - app-checks:/var/lib/agent-team/app-checks
+      - github-data:/var/lib/agent-team/github
+      - "${MODEL_POOLS_FILE:-/dev/null}:${MODEL_POOLS_FILE:-/dev/null}:ro"
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${SANDBOX_REPO_HOST_PATH:-../repos/sqlparse}:/repos/sandbox-repo:ro
+    command:
+      - sh
+      - -ec
+      - |
+        git config --global --add safe.directory /var/lib/memory/sqlparse
+        git config --global --add safe.directory /repos/sqlparse-src
+        test -d /var/lib/memory/sqlparse/.git || git clone --shared --no-checkout /repos/sqlparse-src /var/lib/memory/sqlparse
+        git -C /var/lib/memory/sqlparse remote set-url origin "$${MEMORY_REPO_REMOTE}"
+        exec /app/.venv/bin/python -m deploy.runner.main
+    depends_on:
+      - xtdb
+      - restate
+    ports:
+      - "127.0.0.1:8001:8001"
+      - "127.0.0.1:8002:8002"
+      - "127.0.0.1:8003:8003"
+      - "127.0.0.1:8004:8004"
+
+  # One-shot: builds the SCIP index cache with the same image, clone and volumes as the
+  # backend, then exits. Not started by `up`; run it with `--profile index`.
+  # Arguments after the service name go to services.memory.app.prewarm.
+  indexer:
+    profiles: ["index"]
+    image: agentteam-backend:lean
+    build:
+      context: ..
+      dockerfile: deploy/runner/Dockerfile
+    environment:
+      SCIP_REPO_PATH: /var/lib/memory/sqlparse
+      SCIP_PROJECT_NAME: sqlparse
+      SCIP_CACHE_DIR: /scip-cache
+      MEMORY_REPO_REMOTE: https://github.com/Anchal-T/sqlparse.git
+      SCIP_NODE_MAX_OLD_SPACE_MB: ${SCIP_NODE_MAX_OLD_SPACE_MB:-384}
+      SCIP_NODE_SEMI_SPACE_MB: ${SCIP_NODE_SEMI_SPACE_MB:-1}
+      # This is the one container that builds indexes, so it must not be cache_only.
+      SCIP_INDEX_MODE: on_demand
+      # Where CI publishes <sha>.json.gz (see the "Index on GitHub" note in the vault).
+      # Empty means build locally. With a URL, add --download-only to never start Node.
+      SCIP_INDEX_SOURCE_URL: ${SCIP_INDEX_SOURCE_URL:-}
+    volumes:
+      - ../repos/sqlparse:/repos/sqlparse-src:ro
+      - memory-repo:/var/lib/memory
+      - scip-cache:/scip-cache
+    # Node (384 MiB heap cap) plus Python; measured peak is about 285 MiB.
+    mem_limit: 512m
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        git config --global --add safe.directory /var/lib/memory/sqlparse
+        git config --global --add safe.directory /repos/sqlparse-src
+        test -d /var/lib/memory/sqlparse/.git || git clone --shared --no-checkout /repos/sqlparse-src /var/lib/memory/sqlparse
+        git -C /var/lib/memory/sqlparse remote set-url origin "$${MEMORY_REPO_REMOTE}"
+        exec /app/.venv/bin/python -m services.memory.app.prewarm "$$@"
+      - indexer
+    command: ["HEAD"]

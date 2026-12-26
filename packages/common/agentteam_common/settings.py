@@ -1,4 +1,5 @@
 import os
+import re
 from dataclasses import dataclass, field
 
 from .model_authority import (
@@ -11,6 +12,64 @@ from .model_authority import (
     ModelAuthority,
     model_settings_from_env,
 )
+
+_DOCKER_MEMORY = re.compile(r"^[1-9][0-9]*[kKmMgG]?$")
+MIN_NODE_HEAP_MB = 64
+MAX_NODE_SEMI_SPACE_MB = 128
+SCIP_INDEX_MODES = ("on_demand", "cache_only")
+
+
+def _docker_memory(name: str, value: str) -> str:
+    value = value.strip()
+    if not _DOCKER_MEMORY.fullmatch(value):
+        raise ValueError(
+            f"{name} must be a positive size such as 512m or 1g, got {value!r}"
+        )
+    return value
+
+
+def _scip_index_mode(raw: str | None) -> str:
+    """`cache_only` makes the service read cached indexes and never start Node."""
+    if raw is None or not raw.strip():
+        return "on_demand"
+    value = raw.strip()
+    if value not in SCIP_INDEX_MODES:
+        raise ValueError(
+            f"SCIP_INDEX_MODE must be one of {', '.join(SCIP_INDEX_MODES)}, got {value!r}"
+        )
+    return value
+
+
+def _node_semi_space_mb(raw: str | None) -> int | None:
+    if raw is None or not raw.strip():
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(
+            f"SCIP_NODE_SEMI_SPACE_MB must be an integer, got {raw!r}"
+        ) from None
+    if not 1 <= value <= MAX_NODE_SEMI_SPACE_MB:
+        raise ValueError(
+            f"SCIP_NODE_SEMI_SPACE_MB must be between 1 and {MAX_NODE_SEMI_SPACE_MB}, got {value}"
+        )
+    return value
+
+
+def _node_heap_mb(raw: str | None) -> int | None:
+    if raw is None or not raw.strip():
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(
+            f"SCIP_NODE_MAX_OLD_SPACE_MB must be an integer, got {raw!r}"
+        ) from None
+    if value < MIN_NODE_HEAP_MB:
+        raise ValueError(
+            f"SCIP_NODE_MAX_OLD_SPACE_MB must be at least {MIN_NODE_HEAP_MB}, got {value}"
+        )
+    return value
 
 
 @dataclass(frozen=True)
@@ -36,6 +95,11 @@ class Settings:
     sandbox_checkpoint_dir: str | None = None
     sandbox_network: str = "none"
     sandbox_cmd_timeout_s: float = 60
+    sandbox_memory: str = "1g"
+    scip_node_max_old_space_mb: int | None = None
+    scip_node_semi_space_mb: int | None = None
+    scip_index_mode: str = "on_demand"
+    scip_index_source_url: str | None = None
     triager_model: str = TRIAGER.model
     triager_pool: str = TRIAGER.pool
     triager_max_tokens: int = TRIAGER.max_tokens
@@ -110,6 +174,18 @@ class Settings:
             sandbox_checkpoint_dir=os.getenv("SANDBOX_CHECKPOINT_DIR") or None,
             sandbox_network=os.getenv("SANDBOX_NETWORK", "none"),
             sandbox_cmd_timeout_s=float(os.getenv("SANDBOX_CMD_TIMEOUT_S", "60")),
+            sandbox_memory=_docker_memory(
+                "SANDBOX_MEMORY", os.getenv("SANDBOX_MEMORY", "1g")
+            ),
+            scip_node_max_old_space_mb=_node_heap_mb(
+                os.getenv("SCIP_NODE_MAX_OLD_SPACE_MB")
+            ),
+            scip_node_semi_space_mb=_node_semi_space_mb(
+                os.getenv("SCIP_NODE_SEMI_SPACE_MB")
+            ),
+            scip_index_mode=_scip_index_mode(os.getenv("SCIP_INDEX_MODE")),
+            scip_index_source_url=(os.getenv("SCIP_INDEX_SOURCE_URL") or "").strip()
+            or None,
             triager_wait_cap_s=float(os.getenv("TRIAGER_WAIT_CAP_S", "7200")),
             reproducer_turn_cap=int(os.getenv("REPRODUCER_TURN_CAP", "6")),
             fixer_turn_cap=int(os.getenv("FIXER_TURN_CAP", "8")),

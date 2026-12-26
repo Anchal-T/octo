@@ -19,7 +19,7 @@ from agentteam_contracts import (
     RepoHeadResponse,
 )
 from fastapi import FastAPI, HTTPException, Path, Query, Request, Response
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from .activity import ACTIVITY_MAX_ITEMS, ActivityReader
@@ -197,6 +197,19 @@ def create_app(
     app = FastAPI(title="Agent Team GitHub", lifespan=lifespan)
     app.state.runtime = runtime
     app.state.clerk_verifier = clerk_verifier
+    edge_token = runtime.settings.edge_token if runtime is not None else ""
+    if edge_token:
+        # Railway gives this service a public address. Only Vercel's route knows the
+        # secret, so a direct caller gets the same refusal whatever the route is.
+        @app.middleware("http")
+        async def require_edge_token(request: Request, call_next):
+            given = request.headers.get("x-edge-token", "")
+            if not hmac.compare_digest(given.encode(), edge_token.encode()):
+                return JSONResponse(
+                    status_code=401, content={"detail": "edge token required"}
+                )
+            return await call_next(request)
+
 
     @app.get("/healthz")
     def health() -> dict[str, str]:

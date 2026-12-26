@@ -561,6 +561,11 @@ class _BaseGitSandbox:
             self.apply(last_diff)
 
 
+# Lets `deploy/measure` find sandbox containers, which are not compose services.
+SANDBOX_LABEL = "agentteam.sandbox=1"
+_MEMORY_RE = re.compile(r"^[1-9][0-9]*[kKmMgG]?$")
+
+
 class DockerSandbox(_BaseGitSandbox):
     def __init__(
         self,
@@ -569,12 +574,18 @@ class DockerSandbox(_BaseGitSandbox):
         repo_path: str | Path,
         base_commit: str,
         network: str = "none",
+        memory: str = "1g",
         max_output_chars: int = 2000,
         runner: CommandRunner = _default_runner,
     ) -> None:
         super().__init__(base_commit=base_commit, max_output_chars=max_output_chars)
         if not image.strip():
             raise ValueError("sandbox image must not be empty")
+        if not _MEMORY_RE.fullmatch(memory):
+            raise ValueError(
+                f"sandbox memory must be a positive size such as 512m or 1g, got {memory!r}"
+            )
+        self.memory = memory
         self.image = image.strip()
         self.repo_path = Path(repo_path).resolve()
         self.network = network.strip() or "none"
@@ -590,9 +601,11 @@ class DockerSandbox(_BaseGitSandbox):
                 "--network",
                 self.network,
                 "--memory",
-                "1g",
+                self.memory,
                 "--pids-limit",
                 "256",
+                "--label",
+                SANDBOX_LABEL,
                 "-w",
                 "/workspace",
                 self.image,

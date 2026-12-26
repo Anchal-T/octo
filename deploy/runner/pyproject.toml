@@ -1,0 +1,15 @@
+# Virtual workspace member: one image installs the four services together
+# (`uv sync --package agentteam-backend`) and runs them with `python -m deploy.runner.main`.
+[project]
+name = "agentteam-backend"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "agentteam-memory",
+    "agentteam-workflow",
+    "agentteam-github",
+    "agentteam-gateway",
+]
+
+[tool.uv]
+package = false

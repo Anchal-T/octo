@@ -15,11 +15,16 @@ members = [
     "services/workflow",
     "services/github",
     "services/gateway",
+    "deploy/runner",
 ]
 
 [tool.uv.sources]
 agentteam-contracts = { workspace = true }
 agentteam-common = { workspace = true }
+agentteam-memory = { workspace = true }
+agentteam-workflow = { workspace = true }
+agentteam-github = { workspace = true }
+agentteam-gateway = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -35,5 +40,5 @@ dev = [
 target-version = "py311"
 
 [tool.pytest.ini_options]
-testpaths = ["services", "eval"]
+testpaths = ["services", "eval", "deploy"]
 pythonpath = ["."]

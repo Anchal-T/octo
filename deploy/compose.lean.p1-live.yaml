@@ -1,0 +1,32 @@
+# The live-slice settings of compose.p1-live.yaml, for the lean `backend` service.
+#
+#   docker compose -f deploy/compose.yaml -f deploy/compose.lean.yaml \
+#     -f deploy/compose.lean.p1-live.yaml up -d --build
+#
+# compose.p1-live.yaml targets the `workflow` and `github` services. The lean overlay
+# moves both to the `split` profile, so that file applies nothing to `backend`: it would
+# poll GitHub with the default models and no token cap. This file sets the same values
+# on `backend` instead. Do not combine it with compose.p1-live.yaml.
+#
+# KEEP IN SYNC with compose.p1-live.yaml: deploy/tests/test_compose_lean_p1_live.py
+# reads that file and fails when a value here is missing or differs.
+#
+# What it does not do: it does not turn on GitHub writes, and it does not give the
+# GitHub App access to Anchal-T/sqlparse. See [[Deploy - Lean stack]] in the vault.
+services:
+  backend:
+    environment:
+      TRIAGER_MODEL: qwen/qwen3.8-27b
+      REPRODUCER_MODEL: qwen/qwen3.8-27b
+      FIXER_MODEL: qwen/qwen3.8-27b
+      TESTER_MODEL: qwen/qwen3.8-27b
+      GROQ_TPD: "190000"
+      MODELS_BUDGET_MODE: p1_estimate
+      SANDBOX_CHECKPOINT_DIR: ""
+      MODELS_FREE_HOSTS: https://api.groq.com
+      GITHUB_REPO: Anchal-T/sqlparse
+      GITHUB_WORKFLOW_VERSION: v2
+      GITHUB_PROCESS_OWN_ISSUES: "false"
+      # The `github` service runs services.github.app.api_only in compose.p1-live.yaml.
+      # In the one-process backend that is this switch: serve the API, do not poll.
+      GITHUB_MODE: api_only

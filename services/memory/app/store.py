@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from collections.abc import Iterator
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 import psycopg
@@ -22,8 +22,10 @@ from psycopg.types.json import Jsonb
 from psycopg.types.string import StrDumperVarchar
 
 from .dag import Commit, Dag, UnknownCommit
-from .scip_indexer import ScipIndexer
+from .scip_indexer import IndexNotCached, ScipIndexer
 from .sync import resolve_edit_conflicts, validate_proposal
+
+logger = logging.getLogger(__name__)
 
 TAINT_LABELS = {0: "trusted", 1: "internal", 2: "untrusted", 3: "quarantined"}
 TABLES = {"events", "runs", "rounds", "proposals", "commits"}
@@ -54,17 +56,7 @@ class MemoryStore:
             self.scip_indexer = self._build_scip_indexer(app_scope)
 
     def _build_scip_indexer(self, scope: AppScope | None) -> ScipIndexer:
-        if not self.settings.scip_project_name:
-            raise ValueError("SCIP_PROJECT_NAME is required with SCIP_REPO_PATH")
-        cache_dir = self.settings.scip_cache_dir or str(
-            Path.home() / ".cache" / "agent-team" / "scip"
-        )
-        return ScipIndexer(
-            self.settings.scip_repo_path or "",
-            cache_dir,
-            self.settings.scip_project_name,
-            namespace=scope,
-        )
+        return ScipIndexer.from_settings(self.settings, namespace=scope)
 
     def scip_indexer_for_scope(self, scope: AppScope) -> ScipIndexer | None:
         """Production construction path for a scoped indexer (no caller yet)."""
@@ -152,6 +144,25 @@ class MemoryStore:
             if row is None:
                 raise RuntimeError(f"XTDB did not return the inserted {table} row")
             return row
+
+    def _index_for_round(self, base_commit: str):
+        """The index and commit date a round's fact proposals are checked against.
+
+        With SCIP_INDEX_MODE=cache_only a commit nobody has pre-indexed has no index.
+        That is handled like SCIP not being configured: fact proposals are rejected
+        with a reason and the rest of the round commits. Failing the round instead
+        would turn a missed pre-index into a failed run.
+        """
+        try:
+            index = self.scip_indexer.load(base_commit)
+        except IndexNotCached:
+            logger.warning(
+                "index_not_cached base_commit=%s; fact proposals are rejected "
+                "until `python -m services.memory.app.prewarm` has indexed it",
+                base_commit[:12],
+            )
+            return None, None
+        return index, self.scip_indexer.committer_date(base_commit)
 
     def ping(self) -> bool:
         with self._connect() as conn:
@@ -705,8 +716,7 @@ class MemoryStore:
                 and base_commit
                 and any(proposal.get("op") == "assert_fact" for proposal in proposals)
             ):
-                index = self.scip_indexer.load(base_commit)
-                committed_at = self.scip_indexer.committer_date(base_commit)
+                index, committed_at = self._index_for_round(base_commit)
 
             decisions = []
             for proposal in proposals:

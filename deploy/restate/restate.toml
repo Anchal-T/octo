@@ -1,0 +1,39 @@
+# Restate 1.8.1 server config for the live stack. Mounted read-only at
+# /config/restate.toml and selected with RESTATE_CONFIG in deploy/compose.yaml.
+#
+# Restate silently ignores keys it does not know, so a typo here does nothing and
+# says nothing. Check any change with:
+#   RESTATE_CONFIG=deploy/restate/restate.toml restate-server --dump-config
+# and look for your value in the output.
+#
+# Measured on fresh data, 8 CPUs (see the Decision note for the full table).
+# Outside Docker, resident memory:
+#   defaults                                    677 MiB
+#   this file + MALLOC_CONF (compose.yaml)      169-185 MiB
+# Inside Docker, process memory (cgroup anon): 443 MiB with the image defaults,
+# 69 MiB shortly after start and 98 MiB ten idle minutes later with these settings.
+
+# Applies only when the data directory is first created. An existing restate-data
+# volume keeps its 24 partitions, and each one costs memory.
+default-num-partitions = 1
+
+disable-telemetry = true
+default-thread-pool-size = 2
+
+# Budget for RocksDB memtables and block cache. 256 MiB is the minimum Restate
+# accepts; the default is 2 GiB.
+rocksdb-total-memory-size = "256 MiB"
+rocksdb-statistics-level = "disable-all"
+
+# The admin SQL queries behind /v2/issues/*/status, the failure reconciler and
+# `agentteam recover` read a few rows from sys_invocation and sys_journal.
+[admin.query-engine]
+memory-size = "32 MiB"
+query-parallelism = 1
+
+[bifrost]
+record-cache-memory-size = "8 MiB"
+
+# Journals here are kilobytes. This bounds what a restart can pull into memory.
+[worker.invoker]
+memory-limit = "64 MiB"

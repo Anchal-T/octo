@@ -97,3 +97,51 @@ def test_facts_for_symbols_rejects_nul_before_querying(monkeypatch):
         store.facts_for_symbols(["valid-symbol", "bad\x00symbol"])
 
     assert connection.calls == []
+
+
+def test_a_cold_cache_means_no_index_so_facts_are_rejected_not_the_round(caplog):
+    """cache_only: a missing index must degrade like 'SCIP not configured'."""
+    import logging
+
+    from services.memory.app.scip_indexer import IndexNotCached
+    from services.memory.app.store import MemoryStore
+
+    class ColdIndexer:
+        def load(self, sha):
+            raise IndexNotCached(sha)
+
+        def committer_date(self, sha):
+            raise AssertionError("no index, so the commit date must not be read")
+
+    store = MemoryStore.__new__(MemoryStore)
+    store.scip_indexer = ColdIndexer()
+
+    with caplog.at_level(logging.WARNING, logger="services.memory.app.store"):
+        index, committed_at = store._index_for_round("a" * 40)
+
+    assert (index, committed_at) == (None, None)
+    assert "index_not_cached" in caplog.text
+    assert "a" * 12 in caplog.text
+
+
+def test_a_warm_index_is_returned_with_its_commit_date():
+    from datetime import UTC, datetime
+
+    from services.memory.app.scip import ScipIndex
+    from services.memory.app.store import MemoryStore
+
+    when = datetime(2026, 1, 2, tzinfo=UTC)
+
+    class WarmIndexer:
+        def load(self, sha):
+            return ScipIndex({}, sha=sha)
+
+        def committer_date(self, sha):
+            return when
+
+    store = MemoryStore.__new__(MemoryStore)
+    store.scip_indexer = WarmIndexer()
+
+    index, committed_at = store._index_for_round("b" * 40)
+
+    assert index.sha == "b" * 40 and committed_at == when

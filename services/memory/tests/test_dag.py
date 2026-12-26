@@ -120,3 +120,34 @@ def test_ancestor_cache_stays_bounded_when_querying_a_long_history():
 
     assert len(dag._ancestors_cache) <= 128
     assert dag.ancestors("299") == frozenset(str(index) for index in range(300))
+
+
+def test_descendants_cache_stays_bounded_and_correct_after_eviction():
+    commits = [_commit("0")]
+    commits.extend(_commit(str(index), (str(index - 1),)) for index in range(1, 400))
+    dag = Dag(commits)
+
+    for commit in commits:
+        dag.descendants(commit.sha)
+
+    assert len(dag._descendants_cache) <= Dag._DESCENDANTS_CACHE_LIMIT
+    # Evicted entries are recomputed, not lost.
+    assert dag.descendants("0") == frozenset(str(index) for index in range(1, 400))
+    assert dag.descendants("398") == frozenset({"399"})
+    assert dag.descendants("399") == frozenset()
+
+
+def test_descendants_cache_evicts_the_least_recently_used_entry():
+    commits = [_commit("0")]
+    commits.extend(_commit(str(index), (str(index - 1),)) for index in range(1, 200))
+    dag = Dag(commits)
+    limit = Dag._DESCENDANTS_CACHE_LIMIT
+
+    for index in range(limit):
+        dag.descendants(str(index))
+    dag.descendants("0")  # touch the oldest entry so "1" is now the oldest
+    dag.descendants(str(limit))  # one past the limit evicts exactly one entry
+
+    assert "0" in dag._descendants_cache
+    assert "1" not in dag._descendants_cache
+    assert len(dag._descendants_cache) == limit

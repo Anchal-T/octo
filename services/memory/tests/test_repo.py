@@ -1,4 +1,5 @@
 import subprocess
+import weakref
 from dataclasses import replace
 
 from services.memory.app.git_repo import GitRepo
@@ -235,3 +236,84 @@ def test_bootstrap_indexes_only_base_then_new_pushes(tmp_path):
     indexer.indexes[root] = _index(root, "module.f().", "module.g().")
     processor.replay(shas, main_head=child)
     assert all(commit.symbols_indexed for commit in store.commits.values())
+
+
+class CountingIndexer:
+    """Builds a fresh ScipIndex per load and tracks how many are alive at once."""
+
+    def __init__(self):
+        self.calls = []
+        self.reuses = []
+        self._refs = []
+        self.max_live = 0
+
+    def _fresh(self, sha):
+        index = ScipIndex({}, sha=sha)
+        self._refs.append(weakref.ref(index))
+        alive = sum(ref() is not None for ref in self._refs)
+        self.max_live = max(self.max_live, alive)
+        return index
+
+    def load(self, sha):
+        self.calls.append(sha)
+        return self._fresh(sha)
+
+    def reuse(self, source_sha, target_sha):
+        self.reuses.append((source_sha, target_sha))
+        return self._fresh(target_sha)
+
+
+def _commit_file(path, name, text, message):
+    (path / name).write_text(text)
+    _git(path, "add", ".")
+    _git(path, "commit", "--quiet", "-m", message)
+    return _git(path, "rev-parse", "HEAD")
+
+
+def _init_repo(path):
+    path.mkdir()
+    _git(path, "init", "--quiet")
+    _git(path, "branch", "-M", "main")
+    _git(path, "config", "user.name", "Test")
+    _git(path, "config", "user.email", "test@example.com")
+
+
+def test_a_long_push_keeps_only_the_frontier_of_scip_indexes_alive(tmp_path):
+    path = tmp_path / "chain"
+    _init_repo(path)
+    shas = [
+        _commit_file(path, "module.py", f"def f():\n    return {n}\n", f"revision {n}")
+        for n in range(40)
+    ]
+    store = FakeStore([])
+    indexer = CountingIndexer()
+
+    Repo(store, GitRepo(path), indexer).on_push(shas, "main")
+
+    assert set(store.commits) == set(shas)
+    # Every commit is indexed once; the first parent is loaded as a side effect.
+    assert len(indexer.calls) == len(set(indexer.calls))
+    # Parent and child: never the whole history.
+    assert indexer.max_live <= 3, indexer.max_live
+
+
+def test_merge_parents_stay_loaded_until_the_merge_is_processed(tmp_path):
+    path = tmp_path / "merge"
+    _init_repo(path)
+    root = _commit_file(path, "module.py", "def f():\n    return 0\n", "root")
+    main = _commit_file(path, "module.py", "def f():\n    return 1\n", "main change")
+    _git(path, "switch", "--quiet", "-c", "feature", root)
+    side = _commit_file(path, "other.py", "def g():\n    return 1\n", "side change")
+    _git(path, "switch", "--quiet", "main")
+    _git(path, "merge", "--quiet", "--no-ff", "feature", "-m", "merge")
+    merge = _git(path, "rev-parse", "HEAD")
+    store = FakeStore([])
+    indexer = CountingIndexer()
+
+    Repo(store, GitRepo(path), indexer).replay([root, main, side, merge], main_head=merge)
+
+    assert set(store.commits) == {root, main, side, merge}
+    assert dict(store.commits[merge].merge_side_symbols).keys() == {side}
+    # A parent released too early would be loaded a second time for the merge.
+    assert len(indexer.calls) == len(set(indexer.calls)), indexer.calls
+    assert sorted(indexer.calls) == sorted([root, main, side, merge])

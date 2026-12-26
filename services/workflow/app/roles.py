@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import Callable, Sequence
@@ -1869,7 +1870,8 @@ async def run_reproducer_step(
             ended_at=last_ended,
         )
     finally:
-        sessions.close(session_key)
+        # `docker rm -f` can take 30 s; keep the event loop free for the other services.
+        await asyncio.to_thread(sessions.close, session_key)
 
 
 async def run_fixer_step(
@@ -2138,7 +2140,8 @@ async def run_fixer_step(
             ended_at=last_ended,
         )
     finally:
-        sessions.close(session_key)
+        # `docker rm -f` can take 30 s; keep the event loop free for the other services.
+        await asyncio.to_thread(sessions.close, session_key)
 
 
 async def run_tester_step(

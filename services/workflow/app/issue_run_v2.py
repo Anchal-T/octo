@@ -251,6 +251,7 @@ def make_sandbox(base_commit: str) -> Sandbox:
         repo_path=repo_path,
         base_commit=base_commit,
         network=settings.sandbox_network,
+        memory=settings.sandbox_memory,
     )
 
 

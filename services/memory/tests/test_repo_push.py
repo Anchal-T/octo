@@ -136,3 +136,37 @@ async def test_push_fetch_and_error_contracts(monkeypatch, case):
         }[case]
         assert (response.status_code, response.json()) == expected
         assert calls == (["fetch"] if case in {"missing", "fetch_failed"} else [])
+
+
+@pytest.mark.anyio
+async def test_push_answers_503_index_not_ready_when_the_cache_is_cold(
+    tmp_path, monkeypatch
+):
+    from services.memory.app.scip_indexer import IndexNotCached
+
+    path = tmp_path / "source"
+    _repo(path)
+    (path / "module.py").write_text("def f():\n    return 1\n")
+    tip = _commit(path, "root")
+
+    class ColdIndexer:
+        def load(self, sha):
+            raise IndexNotCached(sha)
+
+        def reuse(self, source_sha, target_sha):
+            raise IndexNotCached(source_sha)
+
+    store = FakeStore([])
+    store.settings = replace(main.store.settings, scip_repo_path=str(path))
+    store.scip_indexer = ColdIndexer()
+    monkeypatch.setattr(main, "store", store)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=main.app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/v1/repo/push", json={"branch": "main", "before": None, "after": tip}
+        )
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "index_not_ready", "sha": tip}
+    assert store.commits == {}, "nothing is recorded for a commit that was not indexed"
