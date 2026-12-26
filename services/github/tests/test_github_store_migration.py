@@ -1,8 +1,11 @@
 import sqlite3
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
+from services.github.app import store as store_module
+from services.github.app.connections import get_connection, latest_app_check
 from services.github.app.store import IssueRow, SchemaVersionError, Store
 
 NOW = datetime(2026, 11, 6, 12, tzinfo=UTC)
@@ -95,7 +98,7 @@ def test_v1_fixture_migrates_to_v2_with_admission_and_attempted_comments(tmp_pat
     assert store.count_admitted_since(NOW - timedelta(hours=1)) == 1
     with store.connection() as connection:
         assert (
-            connection.execute("SELECT version FROM schema_version").fetchone()[0] == 3
+            connection.execute("SELECT version FROM schema_version").fetchone()[0] == 4
         )
         admission = connection.execute(
             "SELECT issue_key, attempt, admitted_at FROM admission"
@@ -208,13 +211,13 @@ def test_two_attempts_on_one_day_count_as_two(tmp_path):
     assert store.count_admitted_since(NOW.replace(hour=0, minute=0, second=0)) == 2
 
 
-def test_store_refuses_schema_version_four(tmp_path):
+def test_store_refuses_a_newer_schema_version(tmp_path):
     path = str(tmp_path / "github.sqlite")
     Store(path)
     with sqlite3.connect(path) as connection:
-        connection.execute("UPDATE schema_version SET version = 4")
+        connection.execute("UPDATE schema_version SET version = 5")
 
-    with pytest.raises(SchemaVersionError, match="4"):
+    with pytest.raises(SchemaVersionError, match="5"):
         Store(path)
 
 
@@ -248,3 +251,67 @@ def test_v2_migration_failure_rolls_back_and_leaves_version_2(tmp_path, monkeypa
         }
     assert version == 2
     assert "pull_request" not in tables
+
+
+def _seed_v3(path):
+    schema = Path(__file__).with_name("data") / "schema_v3.sql"
+    at = NOW.isoformat()
+    with sqlite3.connect(path) as connection:
+        connection.executescript(schema.read_text())
+        connection.executescript(
+            f"""
+            INSERT INTO schema_version VALUES (3);
+            INSERT INTO meta VALUES ('watermark', '{at}');
+            INSERT INTO issue (issue_key, number, state, fingerprint,
+                github_updated_at, created_at) VALUES ('gh-100-7', 7, 'finished',
+                'fp-1', '{at}', '{at}');
+            INSERT INTO admission VALUES ('gh-100-7', 1, '{at}');
+            INSERT INTO comment VALUES ('gh-100-7', 1, 'ack', 'fp-1', 42, '{at}');
+            INSERT INTO pull_request (pr_number, issue_key, attempt, branch,
+                base_branch, head_sha, html_url, author_login, state, created_at,
+                updated_at) VALUES (5, 'gh-100-7', 1, 'agent/x', 'main', 'abc',
+                'https://example.test/5', 'octo[bot]', 'open', '{at}', '{at}');
+            INSERT INTO write_log VALUES ('k', 'e', 'h', '"saved"', '{at}');
+            INSERT INTO side_effect_receipt VALUES
+                (9, 'k', 'a', 't', 'h', 'ok', '1', '{at}');
+            INSERT INTO user_repo_connections VALUES
+                ('user_1', 9001, 12345, 'Anchal-T/sqlparse', '{at}');
+            INSERT INTO app_checks VALUES ('r1', 12345, '20261106', 1);
+            """
+        )
+
+
+def test_v3_records_all_survive_the_move_to_repo_ids(tmp_path):
+    path = str(tmp_path / "github.sqlite")
+    _seed_v3(path)
+
+    store = Store(Store(path).path)  # opening it twice migrates it once
+
+    assert store.get_meta("watermark") == NOW.isoformat()
+    assert store.get_issue("gh-100-7").state == "finished"
+    assert store.count_admitted_since(NOW) == 1
+    assert store.comment_exists("gh-100-7", 1, "ack", "fp-1")
+    assert store.get_pull_request(5).branch == "agent/x"
+    assert store.get_write_log("k", endpoint="e", request_sha256="h") == '"saved"'
+    assert store.get_side_effect_receipt("k")["seq"] == 9
+    assert get_connection(store, "user_1").repo_id == 12345
+    assert latest_app_check(store, 12345) == "r1"
+    fresh = Store(str(tmp_path / "fresh.sqlite"))
+    query = "SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name"
+    with store.connection() as moved, fresh.connection() as new:
+        assert [r["name"] for r in moved.execute(query)] == [
+            r["name"] for r in new.execute(query)
+        ]
+        # Foreign keys must point at the new tables, not at the dropped ones.
+        assert "_v3" not in "".join(r["sql"] for r in moved.execute(query))
+
+
+def test_v4_migration_failure_leaves_version_3_usable(tmp_path, monkeypatch):
+    path = str(tmp_path / "github.sqlite")
+    _seed_v3(path)
+    with monkeypatch.context() as patch:
+        patch.setattr(store_module, "_SCHEMA", store_module._SCHEMA + "\nINVALID SQL;\n")
+        with pytest.raises(sqlite3.OperationalError):
+            Store(path)
+
+    assert Store(path).get_pull_request(5).branch == "agent/x"

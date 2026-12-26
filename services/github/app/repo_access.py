@@ -1,13 +1,12 @@
-"""GitHub access to one connected repository, with its own small database.
+"""GitHub access to one connected repository.
 
-Pull request numbers repeat between repositories, so each one keeps its PRs and
-write receipts in a file of its own. The poller only reads the main database.
+Pull request numbers repeat between repositories, so each one reads and writes only
+the rows with its own `repo_id`. The poller's rows have `repo_id` 0.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from pathlib import Path
 
 import httpx
 
@@ -80,7 +79,7 @@ class ConnectedRepos:
                 raise RepoNotConnected("that name now belongs to a different repository; connect it again")
             # GITHUB_APPROVERS names people for the main repository only.
             settings = replace(self.settings, repo=connected.repo_full_name, approvers=())
-            found = RepoAccess(settings, github, self._database(connected.repo_id))
+            found = RepoAccess(settings, github, self.store.for_repo(connected.repo_id))
             self._open[key] = found
         return found
 
@@ -88,8 +87,5 @@ class ConnectedRepos:
         key = (0, 0, self.settings.repo.casefold())
         if key not in self._open:
             repo_id = (await self.main.get_repo()).id
-            self._open[key] = RepoAccess(self.settings, self.main, self._database(repo_id))
+            self._open[key] = RepoAccess(self.settings, self.main, self.store.for_repo(repo_id))
         return self._open[key]
-
-    def _database(self, repo_id: int) -> Store:
-        return Store(str(Path(self.settings.sqlite_path).parent / "repos" / f"{repo_id}.sqlite"))

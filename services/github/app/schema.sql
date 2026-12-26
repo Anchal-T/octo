@@ -1,13 +1,20 @@
-CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
+-- repo_id is the numeric GitHub id. 0 is the one repository named by GITHUB_REPO,
+-- whose issues are polled.
+CREATE TABLE IF NOT EXISTS schema_version (
+    version INTEGER NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS meta (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL
+    repo_id INTEGER NOT NULL DEFAULT 0,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (repo_id, key)
 );
 
 CREATE TABLE IF NOT EXISTS issue (
-    issue_key TEXT PRIMARY KEY,
-    number INTEGER NOT NULL UNIQUE,
+    repo_id INTEGER NOT NULL DEFAULT 0,
+    issue_key TEXT NOT NULL,
+    number INTEGER NOT NULL,
     state TEXT NOT NULL CHECK (state IN
         ('ignored','skipped','pending_start','submitted','finished','failed','cancelled')),
     reason TEXT,
@@ -22,31 +29,38 @@ CREATE TABLE IF NOT EXISTS issue (
     result_status TEXT CHECK (result_status IN
         ('committed','quota_exhausted','throttled','approved','rejected','failed')),
     attempt INTEGER NOT NULL DEFAULT 1 CHECK (attempt BETWEEN 1 AND 99),
-    label_seen_at TEXT
+    label_seen_at TEXT,
+    PRIMARY KEY (repo_id, issue_key),
+    UNIQUE (repo_id, number)
 );
-CREATE INDEX IF NOT EXISTS issue_state_created ON issue(state, created_at);
-CREATE INDEX IF NOT EXISTS issue_admitted_at ON issue(admitted_at);
+CREATE INDEX IF NOT EXISTS issue_state_created ON issue(repo_id, state, created_at);
+CREATE INDEX IF NOT EXISTS issue_admitted_at ON issue(repo_id, admitted_at);
 
 CREATE TABLE IF NOT EXISTS admission (
-    issue_key TEXT NOT NULL REFERENCES issue(issue_key),
+    repo_id INTEGER NOT NULL DEFAULT 0,
+    issue_key TEXT NOT NULL,
     attempt INTEGER NOT NULL,
     admitted_at TEXT NOT NULL,
-    PRIMARY KEY (issue_key, attempt)
+    PRIMARY KEY (repo_id, issue_key, attempt),
+    FOREIGN KEY (repo_id, issue_key) REFERENCES issue(repo_id, issue_key)
 );
-CREATE INDEX IF NOT EXISTS admission_admitted_at ON admission(admitted_at);
+CREATE INDEX IF NOT EXISTS admission_admitted_at ON admission(repo_id, admitted_at);
 
 CREATE TABLE IF NOT EXISTS comment (
-    issue_key TEXT NOT NULL REFERENCES issue(issue_key),
+    repo_id INTEGER NOT NULL DEFAULT 0,
+    issue_key TEXT NOT NULL,
     attempt INTEGER NOT NULL DEFAULT 1,
     kind TEXT NOT NULL CHECK (kind IN ('ack','queued','skip','failure','result')),
     fingerprint TEXT NOT NULL,
     github_comment_id INTEGER NOT NULL,
     posted_at TEXT NOT NULL,
-    PRIMARY KEY (issue_key, attempt, kind, fingerprint)
+    PRIMARY KEY (repo_id, issue_key, attempt, kind, fingerprint),
+    FOREIGN KEY (repo_id, issue_key) REFERENCES issue(repo_id, issue_key)
 );
 
 CREATE TABLE IF NOT EXISTS pull_request (
-    pr_number INTEGER PRIMARY KEY,
+    repo_id INTEGER NOT NULL DEFAULT 0,
+    pr_number INTEGER NOT NULL,
     issue_key TEXT NOT NULL,
     attempt INTEGER NOT NULL CHECK (attempt BETWEEN 1 AND 99),
     branch TEXT NOT NULL,
@@ -64,17 +78,20 @@ CREATE TABLE IF NOT EXISTS pull_request (
     decided_at TEXT,
     delivered_at TEXT,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (repo_id, pr_number)
 );
-CREATE INDEX IF NOT EXISTS pull_request_state ON pull_request(state, pr_number);
-CREATE INDEX IF NOT EXISTS pull_request_issue_attempt ON pull_request(issue_key, attempt);
+CREATE INDEX IF NOT EXISTS pull_request_state ON pull_request(repo_id, state, pr_number);
+CREATE INDEX IF NOT EXISTS pull_request_issue_attempt ON pull_request(repo_id, issue_key, attempt);
 
 CREATE TABLE IF NOT EXISTS write_log (
-    idempotency_key TEXT PRIMARY KEY,
+    repo_id INTEGER NOT NULL DEFAULT 0,
+    idempotency_key TEXT NOT NULL,
     endpoint TEXT NOT NULL,
     request_sha256 TEXT NOT NULL,
     response_json TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (repo_id, idempotency_key)
 );
 
 CREATE TABLE IF NOT EXISTS lease (
@@ -85,6 +102,7 @@ CREATE TABLE IF NOT EXISTS lease (
 
 CREATE TABLE IF NOT EXISTS side_effect_receipt (
     seq INTEGER PRIMARY KEY,
+    repo_id INTEGER NOT NULL DEFAULT 0,
     idempotency_key TEXT NOT NULL,
     action TEXT NOT NULL,
     target TEXT NOT NULL,
@@ -95,7 +113,7 @@ CREATE TABLE IF NOT EXISTS side_effect_receipt (
 );
 
 CREATE INDEX IF NOT EXISTS side_effect_receipt_key
-    ON side_effect_receipt(idempotency_key, seq DESC);
+    ON side_effect_receipt(repo_id, idempotency_key, seq DESC);
 
 CREATE TABLE IF NOT EXISTS user_repo_connections (
     clerk_user_id TEXT PRIMARY KEY,

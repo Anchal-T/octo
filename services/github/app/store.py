@@ -1,5 +1,9 @@
 import asyncio
+import copy
+import json
+import re
 import sqlite3
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -7,6 +11,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 from weakref import WeakValueDictionary
+
+from .durable import TABLES, Changes, DurableCopy
 
 IssueState = Literal[
     "ignored",
@@ -135,6 +141,38 @@ _MIGRATE_V2_TO_V3 = (
 )
 
 
+def _capture_script() -> str:
+    """Temporary triggers that note the key of every row a connection really changes."""
+    parts = ["CREATE TEMP TABLE changed_row (tbl TEXT, key TEXT);"]
+    columns = {
+        table: re.findall(r"^    ([a-z_0-9]+) (?:INTEGER|TEXT)", body, re.MULTILINE)
+        for table, body in re.findall(
+            r"CREATE TABLE IF NOT EXISTS (\w+) \((.*?)\n\);", _SCHEMA, re.DOTALL
+        )
+    }
+    for table, keys in TABLES.items():
+
+        def note(row: str, table: str = table, keys: tuple[str, ...] = keys) -> str:
+            key = ", ".join(f"{row}.{name}" for name in keys)
+            return f"INSERT INTO changed_row VALUES ('{table}', json_array({key}));"
+
+        differs = " OR ".join(f"OLD.{c} IS NOT NEW.{c}" for c in columns[table])
+        for event, when, body in (
+            ("INSERT", "", note("NEW")),
+            ("DELETE", "", note("OLD")),
+            ("UPDATE", f"WHEN {differs}", note("OLD") + note("NEW")),
+        ):
+            parts.append(
+                f"CREATE TEMP TRIGGER {table}_{event.lower()} AFTER {event} "
+                f"ON main.{table} {when} BEGIN {body} END;"
+            )
+    return "\n".join(parts)
+
+
+_SCHEMA = Path(__file__).with_name("schema.sql").read_text()
+_CAPTURE = _capture_script()
+
+
 class SchemaVersionError(RuntimeError):
     pass
 
@@ -189,14 +227,23 @@ class Store:
     _MIGRATE_V1_TO_V2 = _MIGRATE_V1_TO_V2
     _MIGRATE_V2_TO_V3 = _MIGRATE_V2_TO_V3
 
-    def __init__(self, path: str, busy_timeout_ms: int = 5000) -> None:
+    def __init__(
+        self,
+        path: str,
+        busy_timeout_ms: int = 5000,
+        *,
+        durable: DurableCopy | None = None,
+    ) -> None:
         self.path = path
+        # Which repository the rows belong to; 0 is the polled one. See `for_repo`.
+        self.repo_id = 0
+        self._durable: DurableCopy | None = None
+        self._commit_lock = threading.Lock()
         self.busy_timeout_ms = busy_timeout_ms
         self._receipt_locks: WeakValueDictionary[str, asyncio.Lock] = (
             WeakValueDictionary()
         )
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        schema = Path(__file__).with_name("schema.sql").read_text()
         with self.connection() as connection:
             version = self._schema_version(connection)
             if version == 1:
@@ -204,26 +251,77 @@ class Store:
                 version = 2
             if version == 2:
                 self._migrate_v2_to_v3(connection)
-            elif version is not None and version != 3:
+                version = 3
+            if version == 3:
+                self._migrate_v3_to_v4(connection)
+            elif version is not None and version != 4:
                 raise SchemaVersionError(
                     f"unsupported GitHub schema version: {[version]}"
                 )
-            connection.executescript(schema)
+            connection.executescript(_SCHEMA)
             versions = connection.execute(
                 "SELECT version FROM schema_version"
             ).fetchall()
             if not versions:
-                connection.execute("INSERT INTO schema_version(version) VALUES (3)")
-            elif len(versions) != 1 or versions[0]["version"] != 3:
+                connection.execute("INSERT INTO schema_version(version) VALUES (4)")
+            elif len(versions) != 1 or versions[0]["version"] != 4:
                 value = [row["version"] for row in versions]
                 raise SchemaVersionError(f"unsupported GitHub schema version: {value}")
+
+        if durable is not None:
+            with self.connection() as connection:
+                durable.start(connection)
+            self._durable = durable
+
+    def for_repo(self, repo_id: int) -> "Store":
+        """The same database, limited to one repository's rows."""
+        view = copy.copy(self)
+        view.repo_id = repo_id
+        return view
+
+    async def flush(self) -> None:
+        """Make sure everything written so far survives losing this machine.
+
+        Call it before an effect that must not be repeated, and before telling a
+        person that something was saved. Does nothing without a Postgres copy.
+        """
+        if self._durable is not None:
+            await self._durable.flush()
+
+    def close(self) -> None:
+        if self._durable is not None:
+            self._durable.close()
+
+    def adopt_repo_file(self, path: Path, repo_id: int) -> None:
+        """Take in a database from when every connected repo had a file of its own."""
+        other = Store(str(path))
+        with other.connection() as source, self.connection() as connection:
+            for table in ("pull_request", "write_log", "side_effect_receipt"):
+                order = " ORDER BY seq" if table == "side_effect_receipt" else ""
+                for row in source.execute(f"SELECT * FROM {table}{order}"):
+                    values = {**dict(row), "repo_id": repo_id}
+                    values.pop("seq", None)
+                    connection.execute(
+                        f"INSERT OR IGNORE INTO {table} ({', '.join(values)}) "
+                        f"VALUES ({', '.join('?' for _ in values)})",
+                        tuple(values.values()),
+                    )
 
     @contextmanager
     def connection(self) -> Iterator[sqlite3.Connection]:
         connection = self.connect()
         try:
+            if self._durable is not None:
+                connection.executescript(_CAPTURE)
             yield connection
-            connection.commit()
+            if self._durable is not None and connection.in_transaction:
+                changes = self._changes(connection)
+                # Hand rows over in the order they were committed.
+                with self._commit_lock:
+                    connection.commit()
+                    self._durable.enqueue(changes)
+            else:
+                connection.commit()
         except Exception:
             connection.rollback()
             raise
@@ -242,33 +340,49 @@ class Store:
         connection.execute("PRAGMA foreign_keys=ON")
         return connection
 
+    @staticmethod
+    def _changes(connection: sqlite3.Connection) -> Changes:
+        changes: Changes = {}
+        noted_rows = connection.execute(
+            "SELECT DISTINCT tbl, key FROM changed_row"
+        ).fetchall()
+        for noted in noted_rows:
+            table, key = noted["tbl"], tuple(json.loads(noted["key"]))
+            where = " AND ".join(f"{name} = ?" for name in TABLES[table])
+            row = connection.execute(
+                f"SELECT * FROM {table} WHERE {where}", key
+            ).fetchone()
+            changes[(table, key)] = None if row is None else dict(row)
+        return changes
+
     def get_meta(self, key: str) -> str | None:
         with self.connection() as connection:
             row = connection.execute(
-                "SELECT value FROM meta WHERE key = ?", (key,)
+                "SELECT value FROM meta WHERE repo_id = ? AND key = ?",
+                (self.repo_id, key),
             ).fetchone()
         return None if row is None else str(row["value"])
 
     def set_meta(self, key: str, value: str) -> None:
         with self.connection() as connection:
             connection.execute(
-                "INSERT INTO meta (key, value) VALUES (?, ?) "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (key, value),
+                "INSERT INTO meta (repo_id, key, value) VALUES (?, ?, ?) "
+                "ON CONFLICT(repo_id, key) DO UPDATE SET value = excluded.value",
+                (self.repo_id, key, value),
             )
 
     def upsert_issue(self, issue: IssueRow) -> None:
         columns = (
-            "issue_key, number, state, reason, deferred_reason, fingerprint, "
+            "repo_id, issue_key, number, state, reason, deferred_reason, fingerprint, "
             "github_updated_at, created_at, start_attempts, admitted_at, "
             "submitted_at, finished_at, result_status, attempt, label_seen_at"
         )
-        placeholders = ", ".join("?" for _ in range(15))
-        values = tuple(issue.__dict__.values())
+        placeholders = ", ".join("?" for _ in range(16))
+        values = (self.repo_id, *issue.__dict__.values())
         with self.connection() as connection:
             connection.execute(
                 f"INSERT INTO issue ({columns}) VALUES ({placeholders}) "
-                "ON CONFLICT(issue_key) DO UPDATE SET "
+                "ON CONFLICT(repo_id, issue_key) DO UPDATE SET "
                 "number=excluded.number, state=excluded.state, reason=excluded.reason, "
                 "deferred_reason=excluded.deferred_reason, "
                 "fingerprint=excluded.fingerprint, "
@@ -287,16 +401,17 @@ class Store:
     def get_issue(self, issue_key: str) -> IssueRow | None:
         with self.connection() as connection:
             row = connection.execute(
-                "SELECT * FROM issue WHERE issue_key = ?", (issue_key,)
+                "SELECT * FROM issue WHERE repo_id = ? AND issue_key = ?",
+                (self.repo_id, issue_key),
             ).fetchone()
         return None if row is None else self._issue_row(row)
 
     def list_issues(self, state: IssueState | None = None) -> list[IssueRow]:
-        query = "SELECT * FROM issue"
-        values: tuple[str, ...] = ()
+        query = "SELECT * FROM issue WHERE repo_id = ?"
+        values: tuple[int | str, ...] = (self.repo_id,)
         if state is not None:
-            query += " WHERE state = ?"
-            values = (state,)
+            query += " AND state = ?"
+            values = (self.repo_id, state)
         query += " ORDER BY created_at, issue_key"
         with self.connection() as connection:
             rows = connection.execute(query, values).fetchall()
@@ -305,25 +420,30 @@ class Store:
     def pending_starts(self, limit: int) -> list[IssueRow]:
         with self.connection() as connection:
             rows = connection.execute(
-                "SELECT * FROM issue WHERE state = 'pending_start' "
+                "SELECT * FROM issue WHERE repo_id = ? AND state = 'pending_start' "
                 "ORDER BY created_at, issue_key LIMIT ?",
-                (limit,),
+                (self.repo_id, limit),
             ).fetchall()
         return [self._issue_row(row) for row in rows]
 
     def submitted_issues(self) -> list[IssueRow]:
         with self.connection() as connection:
             rows = connection.execute(
-                "SELECT * FROM issue WHERE state = 'submitted' "
-                "ORDER BY created_at, issue_key"
+                "SELECT * FROM issue WHERE repo_id = ? AND state = 'submitted' "
+                "ORDER BY created_at, issue_key",
+                (self.repo_id,),
             ).fetchall()
         return [self._issue_row(row) for row in rows]
 
     def count_admitted_since(self, day_start: datetime) -> int:
         with self.connection() as connection:
             row = connection.execute(
-                "SELECT COUNT(*) AS count FROM admission WHERE admitted_at >= ?",
-                (self._iso(day_start),),
+                "SELECT COUNT(*) AS count FROM admission "
+                "WHERE repo_id = ? AND admitted_at >= ?",
+                (
+                    self.repo_id,
+                    self._iso(day_start),
+                ),
             ).fetchone()
         return int(row["count"])
 
@@ -333,8 +453,9 @@ class Store:
         with self.connection() as connection:
             connection.execute(
                 "INSERT OR IGNORE INTO admission "
-                "(issue_key, attempt, admitted_at) VALUES (?, ?, ?)",
+                "(repo_id, issue_key, attempt, admitted_at) VALUES (?, ?, ?, ?)",
                 (
+                    self.repo_id,
                     issue_key,
                     attempt,
                     self._iso(admitted_at)
@@ -355,9 +476,10 @@ class Store:
         with self.connection() as connection:
             connection.execute(
                 "INSERT OR IGNORE INTO comment "
-                "(issue_key, attempt, kind, fingerprint, github_comment_id, posted_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
+                "(repo_id, issue_key, attempt, kind, fingerprint, github_comment_id, "
+                "posted_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (
+                    self.repo_id,
                     issue_key,
                     attempt,
                     kind,
@@ -374,9 +496,9 @@ class Store:
     ) -> bool:
         with self.connection() as connection:
             row = connection.execute(
-                "SELECT 1 FROM comment WHERE issue_key = ? AND attempt = ? "
+                "SELECT 1 FROM comment WHERE repo_id = ? AND issue_key = ? AND attempt = ? "
                 "AND kind = ? AND fingerprint = ?",
-                (issue_key, attempt, kind, fingerprint),
+                (self.repo_id, issue_key, attempt, kind, fingerprint),
             ).fetchone()
         return row is not None
 
@@ -413,30 +535,32 @@ class Store:
     def upsert_pull_request(self, pr: PullRequestRow) -> None:
         fields = tuple(PullRequestRow.__dataclass_fields__)
         columns = ", ".join(fields)
-        placeholders = ", ".join("?" for _ in fields)
+        placeholders = ", ".join("?" for _ in range(len(fields) + 1))
         updates = ", ".join(
             f"{name}=excluded.{name}" for name in fields if name != "pr_number"
         )
-        values = tuple(getattr(pr, name) for name in fields)
+        values = (self.repo_id, *(getattr(pr, name) for name in fields))
         with self.connection() as connection:
             connection.execute(
-                f"INSERT INTO pull_request ({columns}) VALUES ({placeholders}) "
-                f"ON CONFLICT(pr_number) DO UPDATE SET {updates}",
+                f"INSERT INTO pull_request (repo_id, {columns}) VALUES ({placeholders}) "
+                f"ON CONFLICT(repo_id, pr_number) DO UPDATE SET {updates}",
                 values,
             )
 
     def get_pull_request(self, pr_number: int) -> PullRequestRow | None:
         with self.connection() as connection:
             row = connection.execute(
-                "SELECT * FROM pull_request WHERE pr_number = ?", (pr_number,)
+                "SELECT * FROM pull_request WHERE repo_id = ? AND pr_number = ?",
+                (self.repo_id, pr_number),
             ).fetchone()
         return None if row is None else self._pr_row(row)
 
     def list_open_pull_requests(self) -> list[PullRequestRow]:
         with self.connection() as connection:
             rows = connection.execute(
-                "SELECT * FROM pull_request WHERE delivered_at IS NULL "
-                "OR (state = 'open' AND decision = 'pending') ORDER BY pr_number"
+                "SELECT * FROM pull_request WHERE repo_id = ? AND (delivered_at IS NULL "
+                "OR (state = 'open' AND decision = 'pending')) ORDER BY pr_number",
+                (self.repo_id,),
             ).fetchall()
         return [self._pr_row(row) for row in rows]
 
@@ -445,9 +569,9 @@ class Store:
     ) -> PullRequestRow | None:
         with self.connection() as connection:
             row = connection.execute(
-                "SELECT * FROM pull_request WHERE issue_key = ? AND attempt = ? "
+                "SELECT * FROM pull_request WHERE repo_id = ? AND issue_key = ? AND attempt = ? "
                 "ORDER BY pr_number DESC LIMIT 1",
-                (issue_key, attempt),
+                (self.repo_id, issue_key, attempt),
             ).fetchone()
         return None if row is None else self._pr_row(row)
 
@@ -461,9 +585,10 @@ class Store:
     def get_side_effect_receipt(self, key: str) -> sqlite3.Row | None:
         with self.connection() as connection:
             return connection.execute(
-                "SELECT * FROM side_effect_receipt WHERE idempotency_key = ? "
+                "SELECT * FROM side_effect_receipt "
+                "WHERE repo_id = ? AND idempotency_key = ? "
                 "ORDER BY (outcome = 'ok') DESC, (outcome = 'pending') DESC, seq DESC LIMIT 1",
-                (key,),
+                (self.repo_id, key),
             ).fetchone()
 
     def record_side_effect_receipt(
@@ -480,9 +605,10 @@ class Store:
         with self.connection() as connection:
             connection.execute(
                 "INSERT INTO side_effect_receipt "
-                "(idempotency_key, action, target, request_sha256, outcome, "
-                "response_json, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "(repo_id, idempotency_key, action, target, request_sha256, outcome, "
+                "response_json, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
+                    self.repo_id,
                     key,
                     action,
                     target,
@@ -499,8 +625,8 @@ class Store:
         with self.connection() as connection:
             row = connection.execute(
                 "SELECT endpoint, request_sha256, response_json FROM write_log "
-                "WHERE idempotency_key = ?",
-                (idempotency_key,),
+                "WHERE repo_id = ? AND idempotency_key = ?",
+                (self.repo_id, idempotency_key),
             ).fetchone()
         if row is None:
             return None
@@ -525,8 +651,8 @@ class Store:
         with self.connection() as connection:
             existing = connection.execute(
                 "SELECT endpoint, request_sha256 FROM write_log "
-                "WHERE idempotency_key = ?",
-                (idempotency_key,),
+                "WHERE repo_id = ? AND idempotency_key = ?",
+                (self.repo_id, idempotency_key),
             ).fetchone()
             if existing is not None:
                 if (
@@ -539,9 +665,16 @@ class Store:
                 return
             connection.execute(
                 "INSERT INTO write_log "
-                "(idempotency_key, endpoint, request_sha256, response_json, created_at) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (idempotency_key, endpoint, request_sha256, response_json, stamp),
+                "(repo_id, idempotency_key, endpoint, request_sha256, response_json, "
+                "created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    self.repo_id,
+                    idempotency_key,
+                    endpoint,
+                    request_sha256,
+                    response_json,
+                    stamp,
+                ),
             )
 
     def _migrate_v1_to_v2(self, connection: sqlite3.Connection) -> None:
@@ -565,6 +698,45 @@ class Store:
                 raise sqlite3.IntegrityError(
                     "foreign key check failed during v3 migration"
                 )
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.execute("PRAGMA foreign_keys=ON")
+
+    def _migrate_v3_to_v4(self, connection: sqlite3.Connection) -> None:
+        """Rebuild every table from schema.sql, which adds `repo_id` to the keys."""
+        connection.execute("PRAGMA foreign_keys=OFF")
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            names = connection.execute(
+                "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'index') "
+                "AND sql IS NOT NULL AND name != 'schema_version'"
+            ).fetchall()
+            for item in names:
+                if item["type"] == "index":
+                    connection.execute(f"DROP INDEX {item['name']}")
+            tables = [item["name"] for item in names if item["type"] == "table"]
+            for table in tables:
+                connection.execute(f"ALTER TABLE {table} RENAME TO {table}_v3")
+            for statement in _SCHEMA.split(";\n"):
+                connection.execute(statement)
+            for table in tables:
+                columns = ", ".join(
+                    row["name"]
+                    for row in connection.execute(f"PRAGMA table_info({table}_v3)")
+                )
+                connection.execute(
+                    f"INSERT INTO {table} ({columns}) SELECT {columns} FROM {table}_v3"
+                )
+            for table in tables:
+                connection.execute(f"DROP TABLE {table}_v3")
+            if connection.execute("PRAGMA foreign_key_check").fetchall():
+                raise sqlite3.IntegrityError(
+                    "foreign key check failed during v4 migration"
+                )
+            connection.execute("UPDATE schema_version SET version = 4")
             connection.commit()
         except Exception:
             connection.rollback()

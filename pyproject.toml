@@ -29,6 +29,7 @@ agentteam-gateway = { workspace = true }
 [dependency-groups]
 dev = [
     "httpx>=0.27,<1",
+    "pixeltable-pgserver>=0.5,<1",
     "pyarrow>=18,<27",
     "pytest>=8,<10",
     "python-dotenv>=1,<2",

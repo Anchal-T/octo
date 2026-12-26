@@ -67,6 +67,8 @@ class GithubSettings:
     workflow_url: str = "http://workflow:8002"
     workflow_version: Literal["v1", "v2"] = "v1"
     sqlite_path: str = "/var/lib/agent-team/github/github.sqlite"
+    # Postgres copy of the SQLite file, so its rows survive a deploy. Empty: no copy.
+    database_url: str = field(default="", repr=False)
     poll_interval_s: float = 60
     max_starts_per_cycle: int = 1
     max_starts_per_day: int = 10
@@ -188,6 +190,7 @@ class GithubSettings:
             sqlite_path=source.get(
                 "GITHUB_SQLITE_PATH", "/var/lib/agent-team/github/github.sqlite"
             ),
+            database_url=source.get("GITHUB_DATABASE_URL", "").strip(),
             poll_interval_s=poll_interval_s,
             max_starts_per_cycle=max_starts_per_cycle,
             max_starts_per_day=max_starts_per_day,
@@ -237,6 +240,10 @@ class GithubSettings:
             raise SettingsError(
                 "GITHUB_REPO is someone else's project; use your own repository or a fork of it"
             )
+        if self.database_url and not self.database_url.startswith(
+            ("postgres://", "postgresql://")
+        ):
+            raise SettingsError("GITHUB_DATABASE_URL must be a postgresql:// address")
         if self.workflow_version not in {"v1", "v2"}:
             raise SettingsError("GITHUB_WORKFLOW_VERSION must be v1 or v2")
         if not math.isfinite(self.poll_interval_s) or self.poll_interval_s < 30:

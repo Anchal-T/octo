@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path as FilePath
 
 import httpx
 from agentteam_contracts import (
@@ -36,6 +37,7 @@ from .connections import (
     release_app_check,
     reserve_app_check,
 )
+from .durable import DurableCopy, DurableError
 from .install_verify import (
     InstallVerificationError,
     list_verified_repo_installations,
@@ -89,6 +91,15 @@ async def close_runtime(runtime: Runtime) -> None:
     await runtime.github_http.aclose()
     if runtime.workflow_http is not runtime.github_http:
         await runtime.workflow_http.aclose()
+    # Waits for the last rows to be saved, so it must not block the event loop.
+    await asyncio.to_thread(runtime.store.close)
+
+
+def _adopt_repo_files(store: Store, folder: FilePath) -> None:
+    for path in sorted(folder.glob("*.sqlite")):
+        if path.stem.isdecimal():
+            store.adopt_repo_file(path, int(path.stem))
+            path.rename(path.with_suffix(".sqlite.adopted"))
 
 
 def build_runtime(
@@ -98,7 +109,11 @@ def build_runtime(
     clock: Clock = utc_now,
     sleep: Sleep = asyncio.sleep,
 ) -> Runtime:
-    store = Store(settings.sqlite_path)
+    store = Store(
+        settings.sqlite_path,
+        durable=DurableCopy(settings.database_url) if settings.database_url else None,
+    )
+    _adopt_repo_files(store, FilePath(settings.sqlite_path).parent / "repos")
     github_http = httpx.AsyncClient(transport=transport)
     workflow_http = httpx.AsyncClient(transport=transport)
     token_source: TokenSource
@@ -214,6 +229,12 @@ def create_app(
         ):
             return await call_next(request)
         return JSONResponse(status_code=401, content={"detail": "edge token required"})
+
+    @app.exception_handler(DurableError)
+    async def not_saved(request: Request, error: DurableError) -> JSONResponse:
+        return JSONResponse(
+            status_code=503, content={"detail": "octo could not save that; try again"}
+        )
 
     @app.get("/healthz")
     def health() -> dict[str, str]:
@@ -415,6 +436,7 @@ def create_app(
                 verified.repo_full_name,
                 active.poller.clock(),
             )
+            await active.store.flush()
         except InstallVerificationError as error:
             raise HTTPException(status_code=403, detail=str(error)) from error
         except RepoConnectionError as error:
@@ -440,6 +462,7 @@ def create_app(
         clerk_user_id = await _clerk_user_id(request, active)
         if not disconnect_repo(active.store, clerk_user_id):
             raise HTTPException(status_code=404, detail="connection not found")
+        await active.store.flush()
         return Response(status_code=204)
 
     # The next four serve the workflow service. They reach private source code,
@@ -540,7 +563,11 @@ def create_app(
             )
         check = AppCheckRequest(run_id=run_id, repo=record.repo_full_name)
         try:
+            await active.store.flush()
             await active.workflow.start_app_check(check)
+        except DurableError:
+            release_app_check(active.store, run_id)
+            raise
         except WorkflowUnavailable as error:
             release_app_check(active.store, run_id)
             raise HTTPException(

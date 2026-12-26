@@ -70,6 +70,8 @@ class GithubReceipts:
                     response_json="null",
                     decided_at=started_at,
                 )
+            # Another machine must be able to see that this may have happened.
+            await self.store.flush()
             try:
                 recovered = (
                     await reconcile(started_at, **payload)

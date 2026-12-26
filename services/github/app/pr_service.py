@@ -235,6 +235,8 @@ async def open_draft_pull_request(
         response_json=outcome.model_dump_json(),
         created_at=outcome.decided_at,
     )
+    # Reviews are only followed for PRs that are on record.
+    await store.flush()
     return outcome
 
 

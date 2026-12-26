@@ -10,6 +10,7 @@ from agentteam_common.ids import workflow_key
 from agentteam_contracts import ApprovalRequest, IssueRunResult, IssueRunResultV2
 
 from .client import GithubClient, GithubFailure
+from .durable import DurableError, StaleWriter
 from .receipts import GithubReceipts
 from .rules import (
     admit,
@@ -112,7 +113,7 @@ class Poller:
         stored_repo_id = self.store.get_meta("repo_id")
         if stored_repo_id is not None and int(stored_repo_id) != repo.id:
             raise RuntimeError(
-                "stored repo_id does not match GITHUB_REPO; use a new GITHUB_SQLITE_PATH"
+                "stored repo_id does not match GITHUB_REPO; use a new GITHUB_SQLITE_PATH and GITHUB_DATABASE_URL"
             )
 
         await self.github.ensure_label(GITHUB_LABEL)
@@ -156,6 +157,10 @@ class Poller:
                     summary.aborted_reason = (
                         error.outcome.error_code or error.outcome.outcome
                     )
+                except StaleWriter:
+                    summary.aborted_reason = "replaced_by_newer_process"
+                except DurableError:
+                    summary.aborted_reason = "database_unavailable"
                 self.last_cycle = summary
                 return summary
             finally:
@@ -499,6 +504,7 @@ class Poller:
             self.store.record_admission(
                 admitted.issue_key, admitted.attempt, admitted_at
             )
+            await self.store.flush()
             try:
                 result = await self.workflow.start(
                     to_run_request(

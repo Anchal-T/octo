@@ -84,8 +84,8 @@ Some notes predate these. These win:
 - **Any repository works, a fork or not** (Anchal, 2026-12-25). octo never writes to
   `andialbrecht/sqlparse` or `marshmallow-code/marshmallow` themselves, because those
   are other people's projects. Connected repos go through `github`'s
-  `/v1/repos/{owner}/{name}/…` routes, which need `OCTO_INTERNAL_TOKEN`; each keeps
-  its PR records in its own SQLite file.
+  `/v1/repos/{owner}/{name}/…` routes, which need `OCTO_INTERNAL_TOKEN`; each repo's
+  records carry its `repo_id` in the `github` service's database.
 - **No sqlglot** (decided 2026-10-25). Don't wire sqlglot in. Replacements:
   - **Live demo repo: `andialbrecht/sqlparse`** (a fork of it; BSD-3, ~4.4k
     lines of source, pytest suite ~1.4s, has merge commits). Live PRs go to the
