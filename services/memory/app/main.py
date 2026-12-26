@@ -63,6 +63,7 @@ from .namespace import (
     decode_artifact,
 )
 from .repo import Repo
+from .scip_indexer import IndexNotCached
 from .store import IdempotencyConflict, MemoryStore, RoundConflict
 
 app = FastAPI(title="Agent Team Memory")
@@ -230,7 +231,15 @@ def repo_push(request: RepoPush):
         processor = Repo(store, git, store.scip_indexer)
         # Repo skips recorded commits' indexing, but retries their idempotent
         # closures so a crash after record_commit cannot lose invalidations.
-        processor.on_push(shas, request.branch)
+        try:
+            processor.on_push(shas, request.branch)
+        except IndexNotCached as error:
+            # SCIP_INDEX_MODE=cache_only and nobody has pre-indexed this commit yet.
+            # Commits recorded before it stay recorded, so a retry resumes here.
+            return JSONResponse(
+                status_code=503,
+                content={"detail": "index_not_ready", "sha": error.sha},
+            )
         if not shas:
             processor.advance_main(request.after)
         closed = sorted(

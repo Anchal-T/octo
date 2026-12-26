@@ -13,6 +13,19 @@ from .namespace import index_cache_file
 from .scip import ScipIndex
 
 
+class IndexNotCached(FileNotFoundError):
+    """A `cache_only` indexer was asked for a commit nobody has indexed yet.
+
+    A FileNotFoundError, so the handlers that already turn a missing index into a
+    503 (`index_unavailable`) keep working. Build it with
+    `python -m services.memory.app.prewarm`.
+    """
+
+    def __init__(self, sha: str) -> None:
+        super().__init__(f"SCIP index for {sha} is not cached")
+        self.sha = sha
+
+
 class ScipIndexer:
     def __init__(
         self,
@@ -22,9 +35,19 @@ class ScipIndexer:
         scip_python_command: Sequence[str] = ("scip-python",),
         scip_command: Sequence[str] = ("scip",),
         namespace: AppScope | None = None,
+        node_max_old_space_mb: int | None = None,
+        node_semi_space_mb: int | None = None,
+        cache_only: bool = False,
     ) -> None:
         if not project_name:
             raise ValueError("project_name is required")
+        if node_max_old_space_mb is not None and node_max_old_space_mb < 64:
+            raise ValueError("node_max_old_space_mb must be at least 64")
+        self.node_max_old_space_mb = node_max_old_space_mb
+        if node_semi_space_mb is not None and not 1 <= node_semi_space_mb <= 128:
+            raise ValueError("node_semi_space_mb must be between 1 and 128")
+        self.node_semi_space_mb = node_semi_space_mb
+        self.cache_only = cache_only
         if not scip_python_command or not scip_command:
             raise ValueError("SCIP commands cannot be empty")
         self.repo_path = Path(repo_path).resolve()
@@ -34,6 +57,42 @@ class ScipIndexer:
         self.scip_command = tuple(scip_command)
         self.namespace = namespace
 
+    @classmethod
+    def from_settings(
+        cls, settings, namespace: AppScope | None = None
+    ) -> "ScipIndexer":
+        """The one place that turns SCIP_* settings into an indexer."""
+        if not settings.scip_repo_path:
+            raise ValueError("SCIP_REPO_PATH is required")
+        if not settings.scip_project_name:
+            raise ValueError("SCIP_PROJECT_NAME is required with SCIP_REPO_PATH")
+        cache_dir = settings.scip_cache_dir or str(
+            Path.home() / ".cache" / "agent-team" / "scip"
+        )
+        return cls(
+            settings.scip_repo_path,
+            cache_dir,
+            settings.scip_project_name,
+            namespace=namespace,
+            node_max_old_space_mb=settings.scip_node_max_old_space_mb,
+            node_semi_space_mb=settings.scip_node_semi_space_mb,
+            cache_only=settings.scip_index_mode == "cache_only",
+        )
+
+    def _indexer_env(self) -> dict[str, str] | None:
+        """Cap Node's heap for scip-python only; V8 sizes it from host RAM otherwise."""
+        flags = []
+        if self.node_max_old_space_mb is not None:
+            flags.append(f"--max-old-space-size={self.node_max_old_space_mb}")
+        if self.node_semi_space_mb is not None:
+            # A 1 MiB young generation cut scip-python's peak by about 45 MiB on
+            # sqlparse for about a second per index, with identical output.
+            flags.append(f"--max-semi-space-size={self.node_semi_space_mb}")
+        if not flags:
+            return None
+        existing = os.environ.get("NODE_OPTIONS", "").strip()
+        return {**os.environ, "NODE_OPTIONS": " ".join(filter(None, [existing, *flags]))}
+
     def cache_path(self, resolved_sha: str) -> Path:
         return index_cache_file(self.cache_dir, resolved_sha, self.namespace)
 
@@ -42,6 +101,8 @@ class ScipIndexer:
         cached = self.cache_path(resolved_sha)
         if cached.is_file():
             return cached
+        if self.cache_only:
+            raise IndexNotCached(resolved_sha)
 
         cached.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="agentteam-scip-") as temporary:
@@ -73,6 +134,7 @@ class ScipIndexer:
                     check=True,
                     capture_output=True,
                     text=True,
+                    env=self._indexer_env(),
                 )
                 fd, temporary_json = tempfile.mkstemp(dir=cached.parent, suffix=".json")
                 try:

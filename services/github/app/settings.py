@@ -68,6 +68,8 @@ class GithubSettings:
     process_own_issues: bool = False
     clerk_jwks_url: str = ""
     clerk_issuer: str = ""
+    # Secret that Vercel's route adds as `x-edge-token`. Empty turns the check off.
+    edge_token: str = field(default="", repr=False)
 
     @property
     def auth_mode(self) -> Literal["app", "pat", "none"]:
@@ -185,6 +187,7 @@ class GithubSettings:
             process_own_issues=process_own_issues,
             clerk_jwks_url=source.get("CLERK_JWKS_URL", "").strip(),
             clerk_issuer=source.get("CLERK_ISSUER", "").strip(),
+            edge_token=source.get("GITHUB_EDGE_TOKEN", "").strip(),
         )
 
     def validate_for_start(self) -> None:

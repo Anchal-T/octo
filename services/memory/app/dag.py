@@ -41,6 +41,7 @@ class Commit:
 
 class Dag:
     _ANCESTOR_CACHE_LIMIT = 128
+    _DESCENDANTS_CACHE_LIMIT = 128
 
     def __init__(self, commits: Iterable[Commit] = ()) -> None:
         self.commits: dict[str, Commit] = {}
@@ -49,7 +50,7 @@ class Dag:
         self._shas_by_index: list[str] = []
         self._ancestor_masks: list[int] = []
         self._ancestors_cache: OrderedDict[str, frozenset[str]] = OrderedDict()
-        self._descendants_cache: dict[str, frozenset[str]] = {}
+        self._descendants_cache: OrderedDict[str, frozenset[str]] = OrderedDict()
         for commit in commits:
             self.add(commit)
 
@@ -165,17 +166,24 @@ class Dag:
     def descendants(self, sha: str) -> frozenset[str]:
         if sha not in self.commits:
             raise KeyError(sha)
-        if sha not in self._descendants_cache:
-            found = set()
-            pending = list(self.children[sha])
-            while pending:
-                child = pending.pop()
-                if child in found:
-                    continue
-                found.add(child)
-                pending.extend(self.children[child])
-            self._descendants_cache[sha] = frozenset(found)
-        return self._descendants_cache[sha]
+        cached = self._descendants_cache.get(sha)
+        if cached is not None:
+            self._descendants_cache.move_to_end(sha)
+            return cached
+
+        found = set()
+        pending = list(self.children[sha])
+        while pending:
+            child = pending.pop()
+            if child in found:
+                continue
+            found.add(child)
+            pending.extend(self.children[child])
+        descendants = frozenset(found)
+        if len(self._descendants_cache) >= self._DESCENDANTS_CACHE_LIMIT:
+            self._descendants_cache.popitem(last=False)
+        self._descendants_cache[sha] = descendants
+        return descendants
 
     def first_parent_path(self, head: str) -> list[str]:
         if head not in self.commits:

@@ -1,6 +1,8 @@
+import asyncio
 import json
 import math
 import subprocess
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -1208,3 +1210,83 @@ def test_strict_prompt_fitting_accounts_for_multibyte_content():
     assert fitted[1]["content"]
     assert "Unicode issue" in fitted[1]["content"]
     assert estimate_messages_tokens(fitted, strict=True) <= cap
+
+
+class SlowCloseSandbox(LocalGitSandbox):
+    """close() stands in for `docker rm -f`, which can take up to 30 s."""
+
+    close_window: tuple[float, float] | None = None
+
+    def close(self) -> None:
+        started = time.monotonic()
+        time.sleep(0.6)
+        super().close()
+        type(self).close_window = (started, time.monotonic())
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("role", ["reproducer", "fixer"])
+async def test_closing_the_sandbox_session_does_not_stall_the_event_loop(tmp_path, role):
+    """One process serves memory, workflow and github on a single event loop, so a
+    blocking docker call in the step's `finally` would freeze all three."""
+    repo = tmp_path / "repo"
+    sha = _init_buggy_repo(repo)
+    SlowCloseSandbox.close_window = None
+    manager = SandboxSessionManager(
+        lambda base: SlowCloseSandbox(
+            repo_path=repo, base_commit=base, work_root=tmp_path / "work"
+        )
+    )
+    ticks: list[float] = []
+
+    async def ticker():
+        while True:
+            ticks.append(time.monotonic())
+            await asyncio.sleep(0.02)
+
+    task = asyncio.create_task(ticker())
+    try:
+        if role == "reproducer":
+            journal = FakeStepJournal([_raw_reply("bash", "git ls-files")] * 5)
+            await run_reproducer_step(
+                journal=journal,
+                sessions=manager,
+                session_key="stall",
+                key_prefix="stall",
+                run_id="stall",
+                repo="Anchal-T/demo",
+                base_commit=sha,
+                title="Example issue",
+                body="Example issue body",
+                triage=None,
+                turn_cap=5,
+                prompt_token_cap=5500,
+            )
+        else:
+            journal = FakeStepJournal([_raw_reply("bash", "printf inspecting")] * 8)
+            await run_fixer_step(
+                journal=journal,
+                sessions=manager,
+                session_key="stall",
+                key_prefix="stall",
+                run_id="stall",
+                fix_attempt=1,
+                repo="Anchal-T/demo",
+                base_commit=sha,
+                title="Example issue",
+                body="Example body",
+                triage=None,
+                test_node_id="tests/test_calc.py::test_safe_divide_positive",
+                repro_diff="",
+                review_notes=None,
+                turn_cap=8,
+                prompt_token_cap=5500,
+            )
+    finally:
+        task.cancel()
+
+    assert SlowCloseSandbox.close_window is not None, "the session was never closed"
+    started, ended = SlowCloseSandbox.close_window
+    assert ended - started >= 0.6
+    during_close = [t for t in ticks if started <= t <= ended]
+    assert len(during_close) >= 5, f"event loop stalled: {len(during_close)} ticks in {ended - started:.2f}s"

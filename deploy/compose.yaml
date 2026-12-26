@@ -1,21 +1,40 @@
 services:
+  # The JVM limits (deploy/xtdb/jvm.env) and node config (deploy/xtdb/xtdb.yaml)
+  # keep XTDB near 240 MiB instead of the 420 to 550 MiB the image's defaults reach.
+  # The config keeps the image's paths and ports, so the xtdb-data volume opens
+  # unchanged. mem_limit is a backstop above the measured peak, not a target.
   xtdb:
     image: ghcr.io/xtdb/xtdb:2.1.1
+    command: ["-f", "/config/xtdb.yaml"]
+    env_file:
+      - xtdb/jvm.env
+    mem_limit: 384m
     ports:
       - "5432:5432"
       - "18080:8080"
     volumes:
       - xtdb-data:/var/lib/xtdb
+      - ./xtdb/xtdb.yaml:/config/xtdb.yaml:ro
 
+  # deploy/restate/restate.toml sets one partition, small pools and a small
+  # RocksDB budget. MALLOC_CONF caps jemalloc's per-core arenas: without it
+  # Restate's memory grows with the number of CPU cores (677 MiB idle on an 8-core
+  # host outside Docker, 443 MiB of process memory inside it, about 70 to 100 MiB with
+  # these settings). Restate ignores _RJEM_MALLOC_CONF here.
   restate:
     image: docker.restate.dev/restatedev/restate:1.8.1
     command: ["--node-name=restate-1"]
+    environment:
+      RESTATE_CONFIG: /config/restate.toml
+      MALLOC_CONF: "narenas:1,dirty_decay_ms:0,muzzy_decay_ms:0"
+    mem_limit: 384m
     ports:
       - "8080:8080"
       - "9070:9070"
       - "5122:5122"
     volumes:
       - restate-data:/restate-data
+      - ./restate/restate.toml:/config/restate.toml:ro
 
   memory:
     build:
@@ -32,6 +51,12 @@ services:
       FACT_USER_REPORT_HALF_LIFE_DAYS: ${FACT_USER_REPORT_HALF_LIFE_DAYS:-30}
       FACT_MIN_EFFECTIVE_CONFIDENCE: ${FACT_MIN_EFFECTIVE_CONFIDENCE:-0.6}
       FACT_USER_REPORT_INITIAL_CONFIDENCE: ${FACT_USER_REPORT_INITIAL_CONFIDENCE:-0.8}
+      # Empty keeps Node's own limit. See deploy/compose.lean.yaml for the lean value.
+      SCIP_NODE_MAX_OLD_SPACE_MB: ${SCIP_NODE_MAX_OLD_SPACE_MB:-}
+      SCIP_NODE_SEMI_SPACE_MB: ${SCIP_NODE_SEMI_SPACE_MB:-}
+      # on_demand (default) indexes a missing commit with scip-python. cache_only reads
+      # indexes built by `python -m services.memory.app.prewarm` and never starts Node.
+      SCIP_INDEX_MODE: ${SCIP_INDEX_MODE:-}
     volumes:
       - ../repos/sqlparse:/repos/sqlparse-src:ro
       - memory-repo:/var/lib/memory
@@ -95,6 +120,7 @@ services:
       SANDBOX_CHECKPOINT_DIR: /var/lib/agent-team/checkpoints
       SANDBOX_NETWORK: ${SANDBOX_NETWORK:-none}
       SANDBOX_CMD_TIMEOUT_S: ${SANDBOX_CMD_TIMEOUT_S:-60}
+      SANDBOX_MEMORY: ${SANDBOX_MEMORY:-1g}
       GROQ_BASE_URL:
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       GROQ_RESET_TZ:

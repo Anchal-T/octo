@@ -1,0 +1,29 @@
+# XTDB 2.1.1 node config for the live stack. Mounted read-only at /config/xtdb.yaml.
+#
+# Paths, ports and the health endpoint match the stock image's local_config.yaml,
+# so the existing xtdb-data volume opens unchanged. Only the in-memory cache and
+# the compactor threads differ from the defaults. The JVM limits live next to
+# this file's mount in deploy/compose.yaml (JDK_JAVA_OPTIONS).
+server:
+  host: '*'
+  port: 5432
+
+log: !Local
+  path: "/var/lib/xtdb/log"
+
+storage: !Local
+  path: "/var/lib/xtdb/buffers"
+
+# Default is half the JVM's direct memory (16 MiB with MaxDirectMemorySize=32m).
+# 8 MiB is enough for the working set of this project's tables.
+memoryCache:
+  maxSizeBytes: 8388608
+
+# One thread. The default is min(cores / 2, 1) on the host, not the container.
+compactor:
+  threads: 1
+
+# The image's HEALTHCHECK calls /healthz/alive on this port.
+healthz:
+  host: '*'
+  port: 8080

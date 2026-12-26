@@ -5,6 +5,7 @@ requires-python = ">=3.11"
 [manifest]
 members = [
     "agent-team-workspace",
+    "agentteam-backend",
     "agentteam-common",
     "agentteam-contracts",
     "agentteam-gateway",
@@ -38,6 +39,25 @@ dev = [
     { name = "python-dotenv", specifier = ">=1,<2" },
     { name = "restate-sdk", extras = ["harness"], specifier = ">=1.1,<2" },
     { name = "ruff", specifier = ">=0.11,<1" },
+]
+
+[[package]]
+name = "agentteam-backend"
+version = "0.1.0"
+source = { virtual = "deploy/runner" }
+dependencies = [
+    { name = "agentteam-gateway" },
+    { name = "agentteam-github" },
+    { name = "agentteam-memory" },
+    { name = "agentteam-workflow" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "agentteam-gateway", virtual = "services/gateway" },
+    { name = "agentteam-github", virtual = "services/github" },
+    { name = "agentteam-memory", virtual = "services/memory" },
+    { name = "agentteam-workflow", virtual = "services/workflow" },
 ]
 
 [[package]]

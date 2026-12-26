@@ -106,9 +106,17 @@ class Repo:
                 if parent not in dag.commits and parent not in positions:
                     raise KeyError(parent)
 
+        # An index is needed again only while a later commit in this batch names
+        # its sha as a parent. Dropping it after that keeps a long push to the
+        # frontier of indexes instead of holding the whole history in memory.
+        last_use: dict[str, int] = {}
+        for position, sha in enumerate(shas):
+            for parent in git_commits[sha]:
+                last_use[parent] = position
+
         indexes: dict[str, ScipIndex] = {}
         closer = FactCloser(dag, self.store)
-        for sha in shas:
+        for position, sha in enumerate(shas):
             parents = git_commits[sha]
             commit = dag.commits.get(sha)
             if commit is None or not commit.symbols_indexed:
@@ -134,7 +142,12 @@ class Repo:
                     )
                 else:
                     dag.add(commit)
-                indexes[sha] = child_index
+                if sha in last_use:
+                    indexes[sha] = child_index
+
+            for parent in parents:
+                if last_use.get(parent) == position:
+                    indexes.pop(parent, None)
 
             closer.close_facts_for_commit(sha, commit.branch)
 
