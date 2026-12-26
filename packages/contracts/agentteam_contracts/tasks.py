@@ -203,6 +203,22 @@ class TaskRequest(Contract):
             *self.protected.seeds,
             *self.repro.protected_paths,
         ]
+        if isinstance(self.repro, PytestNodeRepro):
+            declared.append(self.repro.node_id.split("::", 1)[0])
+        elif isinstance(self.repro, CommandTestRepro):
+            declared.extend(
+                item
+                for item in self.repro.argv[1:]
+                if "/" in item or item.endswith((".py", ".js", ".ts"))
+            )
+        elif isinstance(self.repro, BrowserFlowRepro):
+            declared.extend(
+                [
+                    self.repro.script_path,
+                    self.repro.fixture_path,
+                    self.repro.environment_path,
+                ]
+            )
         return tuple(dict.fromkeys(declared))
 
 

@@ -34,17 +34,18 @@ def admit_slot(schedule: AppSchedule, slot: str, *, generation: int) -> str:
         return "paused"
     if generation != schedule.generation:
         return "stale-generation"
-    missed = [item for item in schedule.due_slots if item < slot]
-    if missed:
-        schedule.coalesced_slots.extend(missed)
-        schedule.due_slots = [item for item in schedule.due_slots if item >= slot]
+    if slot in schedule.started_slots or slot in schedule.coalesced_slots:
+        return "duplicate"
     if schedule.daily_tasks >= schedule.max_tasks_per_day:
         return "task-cap"
     if schedule.open_prs >= schedule.max_open_prs:
         return "pr-cap"
-    if slot in schedule.started_slots:
-        return "duplicate"
+    missed = [item for item in schedule.due_slots if item < slot]
+    if missed:
+        schedule.coalesced_slots.extend(missed)
+        schedule.due_slots = [item for item in schedule.due_slots if item >= slot]
     schedule.started_slots.append(slot)
+    schedule.daily_tasks += 1
     if slot in schedule.due_slots:
         schedule.due_slots.remove(slot)
     return "started"

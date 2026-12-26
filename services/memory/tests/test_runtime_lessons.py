@@ -1,3 +1,4 @@
+import pytest
 from agentteam_contracts import AppScope, RuntimeLessonQuery, RuntimeLessonWrite
 
 from services.memory.app.namespace import NamespaceError, NamespaceStore
@@ -63,3 +64,20 @@ def test_environment_close_hides_lesson_and_revert_needs_new_evidence(tmp_path):
     revived = store.write_lesson(_write(valid_from_commit="d" * 40))
     later = store.query_lessons(query.model_copy(update={"commit": "d" * 40}))
     assert revived.id in {item.id for item in later.lessons}
+
+
+def test_lesson_write_requires_explicit_evidence(tmp_path):
+    store = NamespaceStore(tmp_path)
+    request = RuntimeLessonWrite.model_validate(
+        {
+            "scope": ALPHA,
+            "kind": "incident",
+            "claim": "bookmark create failed",
+            "valid_from_commit": "a" * 40,
+            **DIGESTS,
+            "file_path": "bookmarks/views.py",
+            "blob_hash": "blob1",
+        }
+    )
+    with pytest.raises(NamespaceError, match="evidence"):
+        store.write_lesson(request)
