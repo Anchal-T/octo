@@ -6,6 +6,7 @@ are example data, not real runs.
 """
 
 import ast
+import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -611,3 +612,21 @@ def test_settings_defaults():
     assert settings.cache_s == 30
     assert settings.github_url == "http://github:8003"
     assert settings.workflow_url == "http://workflow:8002"
+
+
+def test_only_the_github_service_is_sent_the_internal_token():
+    upstreams = Upstreams([_activity_item(10, "submitted")])
+    settings = GatewaySettings.from_env({"OCTO_INTERNAL_TOKEN": "example-internal-token"})
+    app = create_app(settings, transport=httpx.MockTransport(upstreams.handle))
+
+    async def read():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            return await client.get("/v1/public/feed")
+
+    asyncio.run(read())
+
+    sent = {r.url.host: r.headers.get("x-octo-internal") for r in upstreams.requests}
+    assert sent == {"github": "example-internal-token", "workflow": None}
+    assert "example-internal-token" not in repr(settings)

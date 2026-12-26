@@ -1,7 +1,7 @@
 import os
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 DEFAULT_PUBLIC_REPO = "Anchal-T/sqlparse"
@@ -49,6 +49,8 @@ class GatewaySettings:
     github_url: str = "http://github:8003"
     workflow_url: str = "http://workflow:8002"
     upstream_timeout_s: float = DEFAULT_UPSTREAM_TIMEOUT_S
+    # Lets the feed read the github service when that requires an edge token.
+    internal_token: str = field(default="", repr=False)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "GatewaySettings":
@@ -89,4 +91,5 @@ class GatewaySettings:
                 0.5,
                 30,
             ),
+            internal_token=source.get("OCTO_INTERNAL_TOKEN", "").strip(),
         )

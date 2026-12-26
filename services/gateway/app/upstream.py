@@ -24,7 +24,9 @@ async def read_activity(
     http: httpx.AsyncClient, settings: GatewaySettings
 ) -> GithubActivity:
     response = await http.get(
-        f"{settings.github_url}/v1/activity", params={"limit": ACTIVITY_LIMIT}
+        f"{settings.github_url}/v1/activity",
+        params={"limit": ACTIVITY_LIMIT},
+        headers={"X-Octo-Internal": settings.internal_token},
     )
     if response.status_code != 200:
         raise UpstreamUnavailable(f"github activity returned {response.status_code}")

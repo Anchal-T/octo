@@ -81,6 +81,7 @@ class Settings:
     xtdb_password: str = ""
     memory_url: str = "http://127.0.0.1:8001"
     github_url: str = "http://127.0.0.1:8003"
+    octo_internal_token: str = field(default="", repr=False)
     restate_ingress: str = "http://127.0.0.1:8080"
     scip_repo_path: str | None = None
     scip_project_name: str | None = None
@@ -152,6 +153,7 @@ class Settings:
             xtdb_password=os.getenv("XTDB_PASSWORD", ""),
             memory_url=os.getenv("MEMORY_URL", "http://127.0.0.1:8001").rstrip("/"),
             github_url=os.getenv("GITHUB_URL", "http://127.0.0.1:8003").rstrip("/"),
+            octo_internal_token=os.getenv("OCTO_INTERNAL_TOKEN", "").strip(),
             restate_ingress=os.getenv("RESTATE_INGRESS", "http://127.0.0.1:8080"),
             scip_repo_path=os.getenv("SCIP_REPO_PATH") or None,
             scip_project_name=os.getenv("SCIP_PROJECT_NAME") or None,

@@ -197,19 +197,23 @@ def create_app(
     app = FastAPI(title="Agent Team GitHub", lifespan=lifespan)
     app.state.runtime = runtime
     app.state.clerk_verifier = clerk_verifier
-    edge_token = runtime.settings.edge_token if runtime is not None else ""
-    if edge_token:
-        # Railway gives this service a public address. Only Vercel's route knows the
-        # secret, so a direct caller gets the same refusal whatever the route is.
-        @app.middleware("http")
-        async def require_edge_token(request: Request, call_next):
-            given = request.headers.get("x-edge-token", "")
-            if not hmac.compare_digest(given.encode(), edge_token.encode()):
-                return JSONResponse(
-                    status_code=401, content={"detail": "edge token required"}
-                )
-            return await call_next(request)
 
+    @app.middleware("http")
+    async def require_edge_token(request: Request, call_next):
+        # Railway gives this service a public address. Only Vercel's route and the
+        # other octo services know a secret, so a direct caller gets the same refusal
+        # whatever the route is. In polling mode the runtime only exists once the app
+        # has started, so the settings are read per request.
+        active = app.state.runtime
+        if active is None or not active.settings.edge_token:
+            return await call_next(request)
+        if (
+            request.url.path == "/healthz"
+            or _has_secret(request, "x-edge-token", active.settings.edge_token)
+            or _has_secret(request, "x-octo-internal", active.settings.internal_token)
+        ):
+            return await call_next(request)
+        return JSONResponse(status_code=401, content={"detail": "edge token required"})
 
     @app.get("/healthz")
     def health() -> dict[str, str]:
@@ -570,13 +574,17 @@ async def _latest_check(
         ) from error
 
 
+def _has_secret(request: Request, header: str, expected: str) -> bool:
+    given = request.headers.get(header, "")
+    return bool(expected) and hmac.compare_digest(given.encode(), expected.encode())
+
+
 async def _repo_access(request: Request, owner: str, name: str) -> RepoAccess:
     active = _runtime(request)
     expected = active.settings.internal_token
     if not expected:
         raise HTTPException(status_code=503, detail="OCTO_INTERNAL_TOKEN is not set")
-    given = request.headers.get("x-octo-internal", "")
-    if not hmac.compare_digest(given.encode(), expected.encode()):
+    if not _has_secret(request, "x-octo-internal", expected):
         raise HTTPException(status_code=401, detail="not allowed")
     try:
         return await active.repos.access(f"{owner}/{name}")

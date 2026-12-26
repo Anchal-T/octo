@@ -75,6 +75,7 @@ class GithubSettings:
     clerk_jwks_url: str = ""
     clerk_issuer: str = ""
     # Secret that Vercel's route adds as `x-edge-token`. Empty turns the check off.
+    # The workflow and gateway services get in with `internal_token` instead.
     edge_token: str = field(default="", repr=False)
 
     @property

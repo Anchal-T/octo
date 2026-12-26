@@ -234,8 +234,10 @@ async def call_github_api(
     path: str,
     payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    # Lets this call through when the github service requires an edge token.
+    headers = {"X-Octo-Internal": settings.octo_internal_token}
     async with httpx.AsyncClient(base_url=settings.github_url, timeout=30) as client:
-        response = await client.request(method, path, json=payload)
+        response = await client.request(method, path, json=payload, headers=headers)
         response.raise_for_status()
         return response.json()
 
