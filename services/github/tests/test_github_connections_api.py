@@ -776,6 +776,11 @@ async def test_code_only_connect_rejects_two_repos_in_one_installation(tmp_path)
         response.json()["detail"]
         == "choose exactly one repository for octo, then try again"
     )
+    # The website lets the person pick one of these.
+    assert response.json()["repositories"] == [
+        {"installation_id": 9001, "repo_id": 12345, "repo_full_name": "Anchal-T/sqlparse"},
+        {"installation_id": 9001, "repo_id": 67890, "repo_full_name": "Anchal-T/octo"},
+    ]
     assert get_connection(runtime.store, "user_1") is None
     assert _count_connections(runtime) == 0
     assert fake.oauth_requests == 1

@@ -1,5 +1,6 @@
 import asyncio
 import hmac
+import logging
 import sys
 import uuid
 from collections.abc import AsyncIterator
@@ -7,6 +8,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path as FilePath
+from typing import Any
 
 import httpx
 from agentteam_contracts import (
@@ -51,6 +53,7 @@ from .github_checks import (
 )
 from .install_verify import (
     InstallVerificationError,
+    VerifiedRepoInstallation,
     list_verified_repo_installations,
     verified_repo_from_item,
     verify_installation_and_list_repositories,
@@ -82,6 +85,9 @@ class ConnectRepoRequest(BaseModel):
     repo_full_name: str | None = None
 
 
+logger = logging.getLogger(__name__)
+
+NO_REPO_ACCESS = "octo can't open that repository any more"
 CONNECTIONS_NOT_CONFIGURED = "connections are not configured"
 
 
@@ -203,7 +209,12 @@ def create_app(
         active_runtime = build_runtime(settings)
         prepared = False
         try:
-            await active_runtime.poller.prepare()
+            try:
+                await active_runtime.poller.prepare()
+            except GithubFailure as error:
+                # Losing one repo, or GitHub for a moment, must not take octo away from
+                # everybody else. The poll loop tries again.
+                logger.error("poller_not_ready reason=%s", error)
             prepared = True
         finally:
             if not prepared:
@@ -383,7 +394,7 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(error)) from error
 
     @app.post("/v1/connections")
-    async def connect(request: Request, body: ConnectRepoRequest) -> dict[str, object]:
+    async def connect(request: Request, body: ConnectRepoRequest) -> Any:
         active = _runtime(request)
         clerk_user_id = await _clerk_user_id(request, active)
         if body.installation_id is None and (
@@ -411,9 +422,8 @@ def create_app(
                         detail="install octo on one repository",
                     )
                 if len(pairs) > 1:
-                    raise HTTPException(
-                        status_code=409,
-                        detail="choose exactly one repository for octo, then try again",
+                    return _choose_one(
+                        "choose exactly one repository for octo, then try again", pairs
                     )
                 verified = pairs[0]
             elif body.repo_id is not None and body.repo_full_name is not None:
@@ -438,9 +448,12 @@ def create_app(
                         detail="install octo on one repository",
                     )
                 if len(listed.repositories) > 1:
-                    raise HTTPException(
-                        status_code=409,
-                        detail="choose exactly one repository on GitHub's install page",
+                    return _choose_one(
+                        "choose exactly one repository on GitHub's install page",
+                        [
+                            verified_repo_from_item(listed.installation, item)
+                            for item in listed.repositories
+                        ],
                     )
                 verified = verified_repo_from_item(
                     listed.installation,
@@ -578,6 +591,8 @@ def create_app(
             except RepoNotConnected as error:
                 raise HTTPException(status_code=404, detail=str(error)) from error
             except GithubFailure as error:
+                if error.outcome.outcome not in {"unavailable", "rate_limited"}:
+                    raise HTTPException(status_code=403, detail=NO_REPO_ACCESS) from error
                 raise _github_error(error) from error
             if not ready:
                 raise HTTPException(
@@ -612,6 +627,8 @@ def create_app(
             raise
         except GithubFailure as error:
             release_app_check(active.store, run_id)
+            if error.outcome.outcome in {"forbidden", "not_found"}:
+                raise HTTPException(status_code=403, detail=NO_REPO_ACCESS) from error
             raise _github_error(error) from error
         except WorkflowUnavailable as error:
             release_app_check(active.store, run_id)
@@ -624,6 +641,24 @@ def create_app(
 
     app.include_router(runner_router(_runtime))
     return app
+
+
+def _choose_one(detail: str, repos: list[VerifiedRepoInstallation]) -> JSONResponse:
+    """The person can connect several repos. They see only ones they can write to."""
+    return JSONResponse(
+        status_code=409,
+        content={
+            "detail": detail,
+            "repositories": [
+                {
+                    "installation_id": repo.installation_id,
+                    "repo_id": repo.repo_id,
+                    "repo_full_name": repo.repo_full_name,
+                }
+                for repo in repos
+            ],
+        },
+    )
 
 
 async def _own_connection(request: Request, active: Runtime) -> RepoConnection:

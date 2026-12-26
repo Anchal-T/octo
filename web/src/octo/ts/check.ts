@@ -169,6 +169,9 @@ export function showCheck(root: HTMLElement, token: Token): void {
         const { detail } = (await res.json()) as { detail: Setup };
         if (detail.reason === 'setup_needed' && detail.url.startsWith('https://github.com/')) askForSetup(detail);
         else problem('octo can’t try apps right now. Try again later.');
+      } else if (res.status === 403) {
+        results!.replaceChildren();
+        problem('octo can’t open this repo any more. Give it access again on GitHub, or connect a different repo above.');
       } else if (res.status === 429) problem('octo has tried your app as often as it can today. Come back tomorrow.');
       else problem('octo can’t try apps right now. Try again later.');
     } catch {

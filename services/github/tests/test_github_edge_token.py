@@ -168,3 +168,29 @@ def test_the_edge_token_is_read_from_the_environment_and_hidden_in_repr():
 
 def test_an_unset_edge_token_is_empty_not_a_default_secret():
     assert GithubSettings.from_env({"GITHUB_REPO": "a/b"}).edge_token == ""
+
+
+@pytest.mark.anyio
+async def test_octo_starts_and_recovers_when_its_own_repo_cannot_be_opened(tmp_path, monkeypatch):
+    runtime = _runtime(tmp_path, "")  # GitHub answers 404 to everything
+    monkeypatch.setattr(main, "build_runtime", lambda settings: runtime)
+    monkeypatch.setattr(main.GithubSettings, "from_env", lambda: runtime.settings)
+    tries = []
+    prepare = runtime.poller.prepare
+
+    async def counted():
+        tries.append(1)
+        await prepare()
+
+    monkeypatch.setattr(runtime.poller, "prepare", counted)
+    app = create_app()
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            assert (await client.get("/healthz")).status_code == 200
+        for _ in range(200):
+            if len(tries) > 2:
+                break
+            await main.asyncio.sleep(0.01)
+    assert len(tries) > 2, "the poll loop tries again"

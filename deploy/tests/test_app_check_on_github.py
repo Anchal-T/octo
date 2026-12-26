@@ -219,6 +219,16 @@ async def test_a_check_github_refused_to_start_is_not_counted(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_a_repo_octo_lost_access_to_says_so(tmp_path):
+    world = GithubWorld(tmp_path)
+    world.shop.path_failures["/app/installations/9002/access_tokens"] = [(422, {})]
+    response = await world.website("POST")
+    assert response.status_code == 403
+    assert "any more" in response.json()["detail"]
+    assert (await world.website("POST")).json()["run_id"] == RUN  # access came back
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     ("token", "status"),
     [

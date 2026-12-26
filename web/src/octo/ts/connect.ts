@@ -84,7 +84,52 @@ type ConnectAction = {
   label: string;
   href: string;
   assignOnClick?: boolean;
+  newTab?: boolean;
 };
+
+// The repo picked from a list, kept while GitHub confirms who is asking.
+type RepoChoice = { installation_id: number; repo_id: number; repo_full_name: string };
+const CHOICE_KEY = 'octo-repo-choice';
+
+function isChoice(value: unknown): value is RepoChoice {
+  const item = value as RepoChoice | null;
+  return (
+    typeof item === 'object' &&
+    item !== null &&
+    Number.isInteger(item.installation_id) &&
+    Number.isInteger(item.repo_id) &&
+    typeof item.repo_full_name === 'string'
+  );
+}
+
+function takeChoice(): RepoChoice | null {
+  try {
+    const saved: unknown = JSON.parse(window.sessionStorage.getItem(CHOICE_KEY) ?? 'null');
+    window.sessionStorage.removeItem(CHOICE_KEY);
+    return isChoice(saved) ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+function showChoices(root: HTMLElement, choices: RepoChoice[]): void {
+  setStatus(root, 'Which one should octo look after?');
+  const slot = root.querySelector<HTMLElement>('#connect-action');
+  slot?.replaceChildren(
+    ...choices.map((choice) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn btn--secondary';
+      button.textContent = choice.repo_full_name;
+      button.addEventListener('click', () => {
+        // GitHub's code works once, so a second one is needed. It comes straight back.
+        window.sessionStorage.setItem(CHOICE_KEY, JSON.stringify(choice));
+        window.location.assign(GITHUB_AUTHORIZE_URL);
+      });
+      return button;
+    }),
+  );
+}
 
 const CONNECT_REPO_ACTION: ConnectAction = {
   kind: 'button',
@@ -110,6 +155,10 @@ function setActions(root: HTMLElement, actions: ConnectAction[]): void {
     link.href = action.href;
     link.textContent = action.label;
     link.className = action.kind === 'button' ? 'btn btn--primary' : 'connect__link';
+    if (action.newTab) {
+      link.target = '_blank';
+      link.rel = 'noopener';
+    }
     if (action.assignOnClick) {
       link.addEventListener('click', (event) => {
         event.preventDefault();
@@ -133,7 +182,12 @@ function markStepDone(root: HTMLElement): void {
 
 function showConnected(root: HTMLElement, clerk: Clerk, repoName: string): void {
   setStatus(root, `Connected to ${repoName}.`);
-  setActions(root, [{ kind: 'link', label: 'Connect a different repo', href: GITHUB_INSTALL_URL }]);
+  // GitHub's install page doesn't lead back here once octo is installed, so choosing
+  // a repo goes through sign-in, which does. The install page opens beside this one.
+  setActions(root, [
+    { kind: 'link', label: 'Connect a different repo', href: GITHUB_AUTHORIZE_URL, assignOnClick: true },
+    { kind: 'link', label: 'Let octo see another repo', href: GITHUB_INSTALL_URL, newTab: true },
+  ]);
   markStepDone(root);
   const sub = root.querySelector<HTMLElement>('#connect-sub');
   if (sub) sub.textContent = 'Your app is connected. Now let octo try it.';
@@ -202,8 +256,9 @@ async function connectRepo(
     signIn(clerk);
     return;
   }
-  const payload: { code: string; installation_id?: number } = { code };
-  if (installationId !== null) payload.installation_id = Number(installationId);
+  const choice = takeChoice();
+  const payload: { code: string } & Partial<RepoChoice> = { code, ...choice };
+  if (!choice && installationId !== null) payload.installation_id = Number(installationId);
   let res: Response;
   try {
     res = await fetch(CONNECTIONS_URL, {
@@ -225,6 +280,14 @@ async function connectRepo(
     if (repoName) showConnected(root, clerk, repoName);
     else setStatus(root, 'We could not connect that repo. Try connecting again.');
     return;
+  }
+  const offered = (body as { repositories?: unknown } | null)?.repositories;
+  if (res.status === 409 && Array.isArray(offered)) {
+    const choices = offered.filter(isChoice);
+    if (choices.length) {
+      showChoices(root, choices);
+      return;
+    }
   }
   const error = connectError(res.status, body);
   setStatus(root, error.message);

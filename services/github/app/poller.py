@@ -169,6 +169,8 @@ class Poller:
     async def run_forever(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
             try:
+                if not self._prepared:
+                    await self.prepare()
                 await self.run_cycle()
             except asyncio.CancelledError:
                 raise
