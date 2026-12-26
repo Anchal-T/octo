@@ -462,18 +462,17 @@ def _port_numbers(value: object) -> list[int]:
     if isinstance(value, str):
         token = value.split("/", 1)[0]
         pieces = token.split(":")
-        chosen = ""
-        if len(pieces) == 1 or len(pieces) == 2:
-            chosen = pieces[0]
-        elif len(pieces) == 3:
-            chosen = pieces[1]
-        return [int(chosen)] if chosen.isdigit() and int(chosen) <= 65535 else []
+        chosen = pieces[-1] if pieces else ""
+        return [int(chosen)] if chosen.isdigit() and 0 < int(chosen) <= 65535 else []
     if isinstance(value, list):
         found: list[int] = []
         for item in value:
             found.extend(_port_numbers(item))
         return found
     if isinstance(value, dict):
+        target = value.get("target")
+        if target is not None:
+            return _port_numbers(target)
         return _port_numbers(value.get("published"))
     return []
 

@@ -33,7 +33,7 @@ class RuntimeLessonWrite(_LessonModel):
     flow_digest: _Digest
     file_path: str = Field(min_length=1, max_length=300)
     blob_hash: _Safe
-    evidence_passed: bool = True
+    evidence_passed: bool = False
 
 
 class RuntimeLessonRecord(RuntimeLessonWrite):
@@ -50,7 +50,26 @@ class RuntimeLessonQuery(_LessonModel):
     fixture_digest: _Digest
     flow_digest: _Digest
     blob_hash: _Safe
+    branch: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 class RuntimeLessonQueryResult(_LessonModel):
     lessons: list[RuntimeLessonRecord]
+
+
+class RuntimeLessonClose(_LessonModel):
+    scope: AppScope
+    lesson_id: str = Field(pattern=r"^les-[0-9a-f]{64}$")
+    kind: Literal["commit", "environment"]
+    closing_id: _Safe
+    commit: _Sha
+    branch: str | None = Field(default=None, min_length=1, max_length=200)
+    source_digest: _Digest | None = None
+    manifest_digest: _Digest | None = None
+    fixture_digest: _Digest | None = None
+    flow_digest: _Digest | None = None
+    blob_hash: _Safe | None = None
+
+
+class RuntimeLessonClosureRecord(RuntimeLessonClose):
+    id: str = Field(pattern=r"^lcl-[0-9a-f]{64}$")
