@@ -120,4 +120,4 @@ uv run pytest packages services/github
 
 octo is young. Full checks have run on GitHub and opened the two pull requests above. Repeating steps after every push is new: it passes its tests with a real app and browser, but hasn't run on a live push yet.
 
-Built by [Anchal Tandekar](https://github.com/Anchal-T).
+Built by [Anchal Tandekar](https://github.com/Anchal-T). Free to use under the [MIT licence](LICENSE).

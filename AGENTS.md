@@ -12,7 +12,8 @@ facts** (facts valid on a commit's ancestry, closed instead of deleted when the
 code changes) cut stale-fact errors compared with time-linear memory. The
 evaluation replays a real repo's history.
 
-Nothing here is built yet. Week 1 starts 2026-10-26.
+Work started on 2026-10-26. The website, the backend and the app checks (§2) are
+live. What each service does today is in the vault, under `Docs/Services/`.
 
 ---
 
