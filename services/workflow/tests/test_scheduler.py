@@ -25,3 +25,24 @@ def test_pause_fences_generation_and_caps_defer_work():
     schedule.daily_tasks = 0
     schedule.open_prs = 1
     assert admit_slot(schedule, "2026-12-23T11:10:00Z", generation=2) == "pr-cap"
+
+
+def test_started_slots_increment_the_daily_cap_and_reject_coalesced_replays():
+    schedule = AppSchedule(app_id="demo")
+    for slot in (
+        "2026-12-23T10:00:00Z",
+        "2026-12-23T10:05:00Z",
+        "2026-12-23T10:10:00Z",
+        "2026-12-23T10:15:00Z",
+    ):
+        mark_due(schedule, slot)
+        result = admit_slot(schedule, slot, generation=1)
+        if schedule.daily_tasks < 3 and result == "started":
+            continue
+    assert schedule.daily_tasks == 3
+    assert admit_slot(schedule, "2026-12-23T10:20:00Z", generation=1) == "task-cap"
+    coalesced = AppSchedule(app_id="demo")
+    mark_due(coalesced, "2026-12-23T10:00:00Z")
+    mark_due(coalesced, "2026-12-23T10:10:00Z")
+    assert admit_slot(coalesced, "2026-12-23T10:10:00Z", generation=1) == "started"
+    assert admit_slot(coalesced, "2026-12-23T10:00:00Z", generation=1) == "duplicate"

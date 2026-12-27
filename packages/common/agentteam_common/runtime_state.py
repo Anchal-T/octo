@@ -5,7 +5,7 @@ from pathlib import Path
 
 from .atomic_write import canonical_json_bytes, publish_bytes_atomically
 
-_ACTIVE = frozenset({"starting", "running", "stopping"})
+_ACTIVE = frozenset({"starting", "running", "stopping", "cleanup_failed"})
 
 
 class RuntimeStateError(ValueError):

@@ -11,6 +11,7 @@ call live models or write to GitHub, and it never forges a GitHub issue id.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from hashlib import sha256
@@ -106,6 +107,15 @@ def _snapshot_hash(text: str) -> str:
     return sha256(text.encode("utf-8")).hexdigest()
 
 
+def _stable_pytest_output(output: str) -> str:
+    lines = []
+    for line in output.splitlines():
+        if re.search(r"\bin \d+(?:\.\d+)?s\b", line):
+            continue
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def _protected_hits(
     paths: tuple[str, ...] | list[str], declared: tuple[str, ...]
 ) -> list[str]:
@@ -115,12 +125,13 @@ def _protected_hits(
 def _run_pytest_oracle(sandbox: Sandbox, repro: PytestNodeRepro) -> OracleObservation:
     result = sandbox.pytest([repro.node_id], timeout_s=60.0)
     output = result.output_trimmed
+    stable = _stable_pytest_output(output)
     return OracleObservation(
         failed=result.exit_code == 1,
         passed=result.exit_code == 0,
         exit_code=result.exit_code,
         output=output,
-        snapshot=_snapshot_hash(f"{result.exit_code}\n{output}"),
+        snapshot=_snapshot_hash(f"{result.exit_code}\n{stable}"),
     )
 
 

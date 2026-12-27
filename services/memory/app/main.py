@@ -28,6 +28,8 @@ from agentteam_contracts import (
     RoundRecord,
     RoundWrite,
     RunRecord,
+    RuntimeLessonClose,
+    RuntimeLessonClosureRecord,
     RuntimeLessonQuery,
     RuntimeLessonQueryResult,
     RuntimeLessonRecord,
@@ -79,6 +81,7 @@ TASK_RESOLVE_PATH = "/v1/apps/tasks/resolve"
 TASK_LAUNCH_PATH = "/v1/apps/tasks/launch"
 LESSONS_PATH = "/v1/apps/lessons"
 LESSON_QUERY_PATH = "/v1/apps/lessons/query"
+LESSON_CLOSE_PATH = "/v1/apps/lessons/close"
 _FINDING_ROUTE_PREFIXES = (
     FINDINGS_PATH,
     "/v1/apps/tasks",
@@ -611,4 +614,17 @@ def write_scoped_lesson(request: RuntimeLessonWrite) -> RuntimeLessonRecord:
 
 @app.post(LESSON_QUERY_PATH, response_model=RuntimeLessonQueryResult)
 def query_scoped_lessons(request: RuntimeLessonQuery) -> RuntimeLessonQueryResult:
-    return _run_scoped(lambda: _catalog().query_lessons(request))
+    ancestors: list[str] = []
+    try:
+        dag = store.get_dag()
+        if request.commit in dag.commits:
+            ancestors = sorted(dag.ancestors(request.commit))
+    except Exception as error:
+        raise HTTPException(status_code=503, detail="commit DAG unavailable") from error
+    trusted = request.model_copy(update={"ancestors": ancestors})
+    return _run_scoped(lambda: _catalog().query_lessons(trusted))
+
+
+@app.post(LESSON_CLOSE_PATH, status_code=201, response_model=RuntimeLessonClosureRecord)
+def close_scoped_lesson(request: RuntimeLessonClose) -> RuntimeLessonClosureRecord:
+    return _run_scoped(lambda: _catalog().close_lesson(request))

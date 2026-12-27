@@ -16,9 +16,16 @@ from agentteam_common.atomic_write import (
 )
 from agentteam_common.findings import (
     MAX_NEW_TASKS_PER_APP_PER_DAY,
+    classify_signal,
     fingerprint_signal,
 )
-from agentteam_common.runtime_memory import RuntimeLesson, lesson_visible
+from agentteam_common.runtime_memory import (
+    LessonClosure,
+    RuntimeLesson,
+    close_at_commit,
+    close_if_environment_changed,
+    lesson_visible,
+)
 from agentteam_contracts import (
     AppScope,
     FindingOccurrenceWrite,
@@ -26,6 +33,8 @@ from agentteam_contracts import (
     MaintenanceQueue,
     MaintenanceTask,
     ObservationBatch,
+    RuntimeLessonClose,
+    RuntimeLessonClosureRecord,
     RuntimeLessonQuery,
     RuntimeLessonQueryResult,
     RuntimeLessonRecord,
@@ -202,6 +211,13 @@ class NamespaceStore:
         )
         if expected != request.fingerprint:
             raise NamespaceError("finding fingerprint mismatch")
+        classification, eligible, _exclusion = classify_signal(request.signal)
+        request = request.model_copy(
+            update={
+                "classification": classification,
+                "admission_eligible": eligible,
+            }
+        )
         occurrence_id = stable_id(
             "occ",
             f"{scope.repo_id}|{scope.app_id}|{request.run_id}|"
@@ -246,6 +262,25 @@ class NamespaceStore:
                     "attempt": 0,
                     "triage": request.triage.model_dump(mode="json"),
                 }
+            if occurrence_id in finding.get("occurrence_ids", []):
+                result = FindingUpsertResult(
+                    occurrence_id=occurrence_id,
+                    finding_id=finding_id,
+                    fingerprint=request.fingerprint,
+                    task_id=finding.get("active_task_id")
+                    if isinstance(finding.get("active_task_id"), str)
+                    else None,
+                    admission="updated" if finding.get("active_task_id") else "excluded",
+                    occurrence_count=int(finding["occurrence_count"]),
+                )
+                occurrence_record = {
+                    **request.model_dump(mode="json"),
+                    "id": occurrence_id,
+                    "result": result.model_dump(mode="json"),
+                }
+                self._write_json(occurrence_path, occurrence_record)
+                os.fsync(directory_fd)
+                return result
             finding["last_seen"] = request.seen_at.isoformat()
             finding["occurrence_count"] = int(finding["occurrence_count"]) + 1
             finding["occurrence_ids"] = [*finding.get("occurrence_ids", []), occurrence_id]
@@ -417,22 +452,117 @@ class NamespaceStore:
                 fixture_digest=request.fixture_digest,
                 flow_digest=request.flow_digest,
                 blob_hash=request.blob_hash,
+                closures=self._lesson_closures(scope, record.id),
+                branch=request.branch,
             ):
                 visible.append(record)
         return RuntimeLessonQueryResult(lessons=visible)
 
-    def close_lesson(
-        self, scope: AppScope, lesson_id: str, closing_id: str
-    ) -> RuntimeLessonRecord:
-        admit_new_app(scope, "lessons")
-        path = self._app_dir(scope) / "lessons" / f"{lesson_id}.json"
+    def close_lesson(self, request: RuntimeLessonClose) -> RuntimeLessonClosureRecord:
+        scope = admit_new_app(request.scope, "lessons")
+        path = self._app_dir(scope) / "lessons" / f"{request.lesson_id}.json"
         if not path.is_file():
             raise NamespaceMiss("lesson not found")
         record = RuntimeLessonRecord.model_validate(self._read_json(path))
-        if record.closed_by is None:
-            record = record.model_copy(update={"closed_by": closing_id})
-            self._write_json(path, record.model_dump(mode="json"))
-        return record
+        lesson = RuntimeLesson(
+            kind=record.kind,
+            repo_id=scope.repo_id,
+            app_id=scope.app_id,
+            claim=record.claim,
+            valid_from_commit=record.valid_from_commit,
+            source_digest=record.source_digest,
+            manifest_digest=record.manifest_digest,
+            fixture_digest=record.fixture_digest,
+            flow_digest=record.flow_digest,
+            file_path=record.file_path,
+            blob_hash=record.blob_hash,
+            closed_by=record.closed_by,
+        )
+        if request.kind == "commit":
+            closure = close_at_commit(
+                lesson,
+                closing_commit=request.commit,
+                closing_id=request.closing_id,
+                recorded_branch=request.branch,
+            )
+        else:
+            if None in (
+                request.source_digest,
+                request.manifest_digest,
+                request.fixture_digest,
+                request.flow_digest,
+                request.blob_hash,
+            ):
+                raise NamespaceError("environment closure requires the closing digests")
+            closure = close_if_environment_changed(
+                lesson,
+                source_digest=request.source_digest or "",
+                manifest_digest=request.manifest_digest or "",
+                fixture_digest=request.fixture_digest or "",
+                flow_digest=request.flow_digest or "",
+                blob_hash=request.blob_hash or "",
+                closing_id=request.closing_id,
+                recorded_commit=request.commit,
+                recorded_branch=request.branch,
+            )
+            if closure is None:
+                raise NamespaceError("environment digests did not change")
+        closure_id = stable_id(
+            "lcl",
+            f"{request.lesson_id}|{closure.kind}|{closure.closing_id}|"
+            f"{closure.closing_commit}|{closure.recorded_commit}|"
+            f"{closure.recorded_branch}|{closure.source_digest}|"
+            f"{closure.manifest_digest}|{closure.fixture_digest}|"
+            f"{closure.flow_digest}|{closure.blob_hash}",
+        )
+        stored = RuntimeLessonClosureRecord(
+            **request.model_dump(),
+            id=closure_id,
+        )
+        folder = self._closure_dir(scope, request.lesson_id)
+        closure_path = folder / f"{closure_id}.json"
+        app_dir = self._app_dir(scope)
+        app_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with directory_lock(app_dir) as directory_fd:
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if closure_path.is_file():
+                existing = RuntimeLessonClosureRecord.model_validate(
+                    self._read_json(closure_path)
+                )
+                if existing.model_dump(mode="json") != stored.model_dump(mode="json"):
+                    raise NamespaceConflict(
+                        "runtime lesson closure already exists with a different payload"
+                    )
+                return existing
+            self._write_json(closure_path, stored.model_dump(mode="json"))
+            os.fsync(directory_fd)
+        return stored
+
+    def _closure_dir(self, scope: AppScope, lesson_id: str) -> Path:
+        return self._app_dir(scope) / "lesson-closures" / lesson_id
+
+    def _lesson_closures(self, scope: AppScope, lesson_id: str) -> list[LessonClosure]:
+        folder = self._closure_dir(scope, lesson_id)
+        if not folder.is_dir():
+            return []
+        closures: list[LessonClosure] = []
+        for path in sorted(folder.glob("*.json")):
+            record = RuntimeLessonClosureRecord.model_validate(self._read_json(path))
+            closures.append(
+                LessonClosure(
+                    kind=record.kind,
+                    closing_id=record.closing_id,
+                    closing_commit=record.commit if record.kind == "commit" else None,
+                    recorded_commit=record.commit,
+                    recorded_branch=record.branch,
+                    source_digest=record.source_digest,
+                    manifest_digest=record.manifest_digest,
+                    fixture_digest=record.fixture_digest,
+                    flow_digest=record.flow_digest,
+                    blob_hash=record.blob_hash,
+                )
+            )
+        return closures
 
     def _admit_finding_task(
         self,

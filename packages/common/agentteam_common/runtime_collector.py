@@ -32,11 +32,17 @@ _DEFAULT_ARTIFACT_BYTES = 65_536
 _DEFAULT_WARM_SAMPLES = 2
 _REDACTED = "[REDACTED]"
 
-_AUTH_HEADER_RE = re.compile(r"(?im)^(?:authorization|proxy-authorization)\s*:.*$")
+_AUTH_HEADER_RE = re.compile(
+    r"(?im)^[ \t]*(?:authorization|proxy-authorization|cookie|set-cookie)\s*:.*$"
+)
 _BEARER_RE = re.compile(r"(?i)\bbearer\s+\S+")
 _SECRET_ASSIGN_RE = re.compile(
-    r"(?i)\b(password|passwd|secret|token|api[_-]?key|access[_-]?key)\s*[=:]\s*\S+"
+    r"(?i)\b(password|passwd|secret|secret_key|token|api[_-]?key|access[_-]?key)\s*[=:]\s*\S+"
 )
+_JSON_SECRET_RE = re.compile(
+    r'(?i)("(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)"\s*:\s*")([^"]*)(")'
+)
+_URL_CREDENTIAL_RE = re.compile(r"(https?://)([^/\s:@]+):([^/\s@]+)@")
 _SYNTHETIC_MARKER_RE = re.compile(r"SYNTHETIC-(?:SECRET|AUTH)-[A-Za-z0-9]+")
 _PROBE_IMAGE = "python:3.12-slim"
 _EGRESS_PROBES = (
@@ -99,6 +105,8 @@ def redact_runtime_text(text: str) -> str:
     redacted = _AUTH_HEADER_RE.sub(_REDACTED, text)
     redacted = _BEARER_RE.sub(_REDACTED, redacted)
     redacted = _SECRET_ASSIGN_RE.sub(rf"\1={_REDACTED}", redacted)
+    redacted = _JSON_SECRET_RE.sub(rf"\1{_REDACTED}\3", redacted)
+    redacted = _URL_CREDENTIAL_RE.sub(rf"\1{_REDACTED}@", redacted)
     redacted = _SYNTHETIC_MARKER_RE.sub(_REDACTED, redacted)
     return redacted
 
@@ -115,7 +123,7 @@ def collect_runtime(
     observations = _observations_from_snapshot(request, snapshot)
     if len(observations) > _MAX_OBSERVATIONS:
         raise CollectorError("observation cap exceeded")
-    collected_at = request.collected_at or datetime.now(UTC)
+    collected_at = request.collected_at or _replayed_collected_at(request) or datetime.now(UTC)
     if collected_at.tzinfo is None:
         raise CollectorError("collected_at must be timezone-aware")
     collect_request = {
@@ -359,6 +367,26 @@ def _write_artifact(request: CollectRequest, result: dict[str, object]) -> None:
     if path.is_file():
         return
     publish_bytes_atomically(path, encoded)
+
+
+def _replayed_collected_at(request: CollectRequest) -> datetime | None:
+    folder = request.artifact_dir
+    if folder is None:
+        return None
+    path = folder / f"{request.collection_id}.json"
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        stamp = payload.get("collected_at")
+        if not isinstance(stamp, str):
+            return None
+        parsed = datetime.fromisoformat(stamp)
+    except (OSError, ValueError, json.JSONDecodeError):
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(UTC)
 
 
 def _bounded_log(text: str, max_chars: int) -> str:

@@ -21,6 +21,7 @@ from agentteam_common.runtime_crawl import (
     CrawlLimits,
     CrawlProfile,
     browser_sidecar_command,
+    CrawlError,
     canonicalize_url,
     crawl_app,
     load_crawl_state,
@@ -282,8 +283,17 @@ def test_canonicalize_url_strips_fragment_sorts_query_and_rejects_cross_origin()
     assert canonicalize_url("javascript:alert(1)", origin=origin) is None
 
 
+def test_crawl_rejects_non_loopback_origin(tmp_path):
+    with pytest.raises(CrawlError, match="loopback"):
+        crawl_app(
+            _profile("http://169.254.169.254", ("/",)),
+            driver=None,
+            state_dir=tmp_path,
+        )
+
+
 def test_two_fresh_seeded_crawls_match_expected_visible_map(tmp_path):
-    origin = "http://fixture.test:8080"
+    origin = "http://127.0.0.1:8080"
     pages = _visible_pages()
     results = []
     for index in range(2):
@@ -306,7 +316,7 @@ def test_two_fresh_seeded_crawls_match_expected_visible_map(tmp_path):
 
 
 def test_console_500_and_slow_routes_record_url_step_and_artifact(tmp_path):
-    origin = "http://fixture.test:8080"
+    origin = "http://127.0.0.1:8080"
     driver = FakeBrowserDriver(origin, _visible_pages())
     result = crawl_app(
         _profile(
@@ -340,7 +350,7 @@ def test_console_500_and_slow_routes_record_url_step_and_artifact(tmp_path):
 
 
 def test_cross_origin_redirect_egress_and_mutating_controls_do_not_execute(tmp_path):
-    origin = "http://fixture.test:8080"
+    origin = "http://127.0.0.1:8080"
     driver = FakeBrowserDriver(origin, _visible_pages())
     result = crawl_app(
         _profile(
@@ -366,7 +376,7 @@ def test_cross_origin_redirect_egress_and_mutating_controls_do_not_execute(tmp_p
 
 
 def test_kill_browser_and_controller_resume_without_duplicate_observations(tmp_path):
-    origin = "http://fixture.test:8080"
+    origin = "http://127.0.0.1:8080"
     state_dir = tmp_path / "resume"
     first = FakeBrowserDriver(origin, _visible_pages(), fail_after=2)
     with pytest.raises(RuntimeError, match="browser killed"):
@@ -398,7 +408,7 @@ def test_kill_browser_and_controller_resume_without_duplicate_observations(tmp_p
 
 
 def test_controller_sigkill_resumes_from_saved_frontier(tmp_path):
-    origin = "http://fixture.test:8080"
+    origin = "http://127.0.0.1:8080"
     state_dir = tmp_path / "killed-controller"
     script = tmp_path / "controller.py"
     script.write_text(
@@ -469,7 +479,7 @@ def test_controller_sigkill_resumes_from_saved_frontier(tmp_path):
 
 
 def test_bounds_stop_cyclic_calendar_and_query_expansion(tmp_path):
-    origin = "http://fixture.test:8080"
+    origin = "http://127.0.0.1:8080"
     calendar = crawl_app(
         _profile(
             origin,
@@ -501,7 +511,7 @@ def test_bounds_stop_cyclic_calendar_and_query_expansion(tmp_path):
 
 
 def test_frontier_is_persisted_sorted(tmp_path):
-    origin = "http://fixture.test:8080"
+    origin = "http://127.0.0.1:8080"
     driver = FakeBrowserDriver(origin, _visible_pages(), fail_after=1)
     state_dir = tmp_path / "frontier"
     with pytest.raises(RuntimeError, match="browser killed"):

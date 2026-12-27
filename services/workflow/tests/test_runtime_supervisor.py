@@ -216,6 +216,77 @@ def test_restore_snapshot_rejects_corrupt_or_missing_archive(tmp_path):
         restore_snapshot({"archive": str(archive), "digest": digest})
 
 
+def test_supervise_is_not_ready_when_isolation_is_not_blocked(tmp_path, capsys):
+    repo, approvals, digest, _manifest = _approved_repo(tmp_path)
+
+    class LeakyDocker(SuperviseDocker):
+        def __call__(self, args, timeout_s=60.0):
+            command = list(args)
+            rendered = " ".join(command)
+            if command[:2] == ["docker", "run"] and (
+                "1.1.1.1" in rendered
+                or "example.com" in rendered
+                or "2606:4700" in rendered
+            ):
+                self.commands.append(command)
+                return subprocess.CompletedProcess(command, 0, "", "")
+            return super().__call__(args, timeout_s=timeout_s)
+
+    assert (
+        run_cli(
+            _supervise_args(repo, approvals, digest),
+            docker_runner=LeakyDocker(),
+            http_probe=lambda host, port: {"ok": True, "status_code": 200},
+        )
+        == 0
+    )
+    result = json.loads(capsys.readouterr().out)
+    assert result["capability"]["label"] != "ready"
+    assert result["isolation"]["blocked"] is False
+
+
+def test_cleanup_failed_receipts_are_reconciled(tmp_path):
+    from agentteam_common.runtime_run import reconcile_owned_runtime
+    from agentteam_common.runtime_state import write_receipt
+
+    state_dir = tmp_path / "runtime"
+    write_receipt(
+        state_dir,
+        {
+            "schema_version": 1,
+            "app_id": "demo",
+            "run_id": "abc123",
+            "container": "agentteam-abc123",
+            "network": "agentteam-abc123",
+            "status": "cleanup_failed",
+        },
+    )
+    docker = FakeDocker()
+    result = reconcile_owned_runtime(
+        app_id="demo", state_dir=state_dir, docker_runner=docker
+    )
+    assert result["reconciled"] == ["abc123"]
+
+
+def test_sidecar_probe_records_401_without_following_redirects():
+    from agentteam_common.runtime_supervisor import _sidecar_probe
+
+    def runner(command, timeout_s=60.0):
+        script = command[-1]
+        assert "HTTPError" in script
+        assert "redirect" in script.lower() or "HTTPRedirectHandler" in script
+        return subprocess.CompletedProcess(
+            command,
+            0,
+            json.dumps({"ok": False, "status_code": 401, "body": ""}),
+            "",
+        )
+
+    result = _sidecar_probe(runner, "ctr-demo", 8080)
+    assert result["status_code"] == 401
+    assert result["ok"] is False
+
+
 def test_restore_snapshot_fails_closed_when_docker_import_fails(tmp_path):
     archive = tmp_path / "snap.tar"
     buffer = BytesIO()

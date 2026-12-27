@@ -91,6 +91,36 @@ def test_repeated_occurrences_share_one_active_task(tmp_path):
     assert queued.tasks[0].occurrence_count == 2
 
 
+def test_memory_recomputes_admission_and_ignores_caller_eligibility(tmp_path):
+    store = NamespaceStore(tmp_path / "catalog")
+    result = store.upsert_finding(
+        occurrence(
+            classification="app_defect",
+            admission_eligible=True,
+            signal={
+                **occurrence().signal.model_dump(),
+                "kind": "auth_wall",
+                "occurrence_key": "auth-1",
+            },
+        )
+    )
+    assert result.task_id is None
+    assert result.admission == "excluded"
+    assert store.list_maintenance_queue(ALPHA).tasks == []
+
+
+def test_crash_before_occurrence_receipt_does_not_double_count(tmp_path):
+    store = NamespaceStore(tmp_path / "catalog")
+    first = store.upsert_finding(occurrence())
+    finding_path = next((tmp_path / "catalog").rglob("fnd-*.json"))
+    occurrence_path = next((tmp_path / "catalog").rglob("occ-*.json"))
+    occurrence_path.unlink()
+    replay = store.upsert_finding(occurrence())
+    finding = json.loads(finding_path.read_text())
+    assert replay.occurrence_id == first.occurrence_id
+    assert finding["occurrence_count"] == 1
+
+
 def test_excluded_classification_creates_finding_without_task(tmp_path):
     store = NamespaceStore(tmp_path / "catalog")
     result = store.upsert_finding(

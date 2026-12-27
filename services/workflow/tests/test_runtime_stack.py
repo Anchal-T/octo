@@ -185,3 +185,257 @@ def test_restore_database_copies_snapshot_back_into_the_container(tmp_path):
     assert restored["restored"] is True
     assert any(command[:2] == ["docker", "cp"] for command in commands)
     assert any("sqlite3" in " ".join(command) for command in commands)
+
+
+def test_compose_plan_uses_container_port_not_published_host_port(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "Dockerfile").write_text("FROM scratch\nEXPOSE 8000\n")
+    (repo / "compose.yaml").write_text(
+        "services:\n  web:\n    build: .\n    ports:\n      - '8081:8000'\n"
+        "  db:\n    image: postgres:16\n    ports:\n      - '5433:5432'\n"
+    )
+    _commit(repo)
+    approvals, digest, manifest = _approve(repo, tmp_path / "approvals")
+    assert 8000 in manifest.ports
+    assert 8081 not in manifest.ports
+    plan = compile_stack_plan(
+        repo, app_id="demo", repo_id=5, digest=digest, approvals=approvals
+    )
+    assert plan["container_port"] == 8000
+
+
+def test_mysql_and_mariadb_are_rejected_at_plan_time(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "Dockerfile").write_text("FROM scratch\nEXPOSE 8080\n")
+    (repo / "compose.yaml").write_text(
+        "services:\n  web:\n    build: .\n  db:\n    image: mysql:8\n"
+    )
+    _commit(repo)
+    approvals, digest, _manifest = _approve(repo, tmp_path / "approvals")
+    with pytest.raises(StackPlanError, match="mysql"):
+        compile_stack_plan(
+            repo, app_id="demo", repo_id=5, digest=digest, approvals=approvals
+        )
+    (repo / "compose.yaml").write_text(
+        "services:\n  web:\n    build: .\n  db:\n    image: mariadb:11\n"
+    )
+    _commit(repo)
+    approvals, digest, _manifest = _approve(repo, tmp_path / "approvals")
+    with pytest.raises(StackPlanError, match="mysql"):
+        compile_stack_plan(
+            repo, app_id="demo", repo_id=5, digest=digest, approvals=approvals
+        )
+
+
+def test_python_package_without_entry_point_is_unsupported(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "pyproject.toml").write_text("[project]\nname = 'fixture'\n")
+    _commit(repo)
+    approvals, digest, manifest = _approve(repo, tmp_path / "approvals")
+    assert manifest.recipe == "python"
+    with pytest.raises(StackPlanError, match="entry point"):
+        compile_stack_plan(
+            repo, app_id="demo", repo_id=5, digest=digest, approvals=approvals
+        )
+
+
+def test_python_package_uses_real_entry_point_not_http_server(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "pyproject.toml").write_text("[project]\nname = 'fixture'\n")
+    (repo / "app.py").write_text("print('ready')\n")
+    _commit(repo)
+    approvals, digest, _manifest = _approve(repo, tmp_path / "approvals")
+    plan = compile_stack_plan(
+        repo, app_id="demo", repo_id=5, digest=digest, approvals=approvals
+    )
+    assert plan["package_runtime"]["start_argv"] == ["python", "app.py"]
+    assert "http.server" not in json.dumps(plan)
+
+
+def test_node_package_with_dependencies_records_install_command(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "fixture",
+                "scripts": {"start": "node server.js"},
+                "dependencies": {"left-pad": "1.3.0"},
+            }
+        )
+    )
+    (repo / "server.js").write_text("require('http').createServer().listen(3000)\n")
+    _commit(repo)
+    approvals, digest, _manifest = _approve(repo, tmp_path / "approvals")
+    plan = compile_stack_plan(
+        repo, app_id="demo", repo_id=5, digest=digest, approvals=approvals
+    )
+    assert plan["package_runtime"]["install_argv"] == ["npm", "install", "--omit=dev"]
+
+
+def test_supervise_stack_applies_compose_runtime_settings(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "Dockerfile").write_text("FROM scratch\nEXPOSE 8000\n")
+    (repo / "app.env").write_text("FROM_FILE=1\n")
+    (repo / "compose.yaml").write_text(
+        "services:\n"
+        "  web:\n"
+        "    build: .\n"
+        "    command: ['python', 'app.py']\n"
+        "    environment:\n"
+        "      APP_ENV: test\n"
+        "    env_file:\n"
+        "      - app.env\n"
+        "    ports:\n"
+        "      - '8081:8000'\n"
+        "  db:\n"
+        "    image: postgres:16\n"
+        "    environment:\n"
+        "      POSTGRES_USER: octo\n"
+        "      POSTGRES_PASSWORD: octo\n"
+        "      POSTGRES_DB: octo\n"
+    )
+    _commit(repo)
+    approvals, digest, _manifest = _approve(repo, tmp_path / "approvals")
+    docker = StackDocker()
+    probed: list[int] = []
+
+    def probe(host, port):
+        probed.append(port)
+        return {"ok": True, "status_code": 200}
+
+    result = supervise_stack(
+        repo,
+        app_id="demo",
+        repo_id=5,
+        digest=digest,
+        approvals=approvals,
+        docker_runner=docker,
+        http_probe=probe,
+    )
+    assert result["container_port"] == 8000
+    assert probed == [8000]
+    app_run = next(
+        command
+        for command in docker.commands
+        if command[:2] == ["docker", "run"] and "--memory" in command
+    )
+    db_run = next(
+        command
+        for command in docker.commands
+        if command[:2] == ["docker", "run"] and "postgres:16" in command
+    )
+    assert "--network-alias" in app_run and "web" in app_run
+    assert "APP_ENV=test" in app_run
+    assert any(item.endswith("app.env") for item in app_run)
+    assert app_run[-2:] == ["python", "app.py"]
+    assert "--network-alias" in db_run and "db" in db_run
+    assert "POSTGRES_USER=octo" in db_run
+
+
+def test_directory_listing_probe_is_not_success(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "Dockerfile").write_text("FROM scratch\nEXPOSE 8080\n")
+    _commit(repo)
+    approvals, digest, _manifest = _approve(repo, tmp_path / "approvals")
+    with pytest.raises(RuntimeRunError, match="probe"):
+        supervise_stack(
+            repo,
+            app_id="demo",
+            repo_id=5,
+            digest=digest,
+            approvals=approvals,
+            docker_runner=StackDocker(),
+            http_probe=lambda host, port: {
+                "ok": True,
+                "status_code": 200,
+                "body": "Directory listing for /",
+            },
+        )
+
+
+def test_killed_stack_receipt_is_reconciled_before_the_next_start(tmp_path):
+    from agentteam_common.runtime_state import write_receipt
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "Dockerfile").write_text("FROM scratch\nEXPOSE 8080\n")
+    _commit(repo)
+    approvals, digest, _manifest = _approve(repo, tmp_path / "approvals")
+    write_receipt(
+        approvals.root / ".runtime",
+        {
+            "schema_version": 1,
+            "app_id": "demo",
+            "run_id": "leftover1",
+            "container": "agentteam-leftover1",
+            "network": "agentteam-leftover1",
+            "database": "agentteam-db-leftover1",
+            "status": "starting",
+        },
+    )
+    docker = StackDocker()
+    supervise_stack(
+        repo,
+        app_id="demo",
+        repo_id=5,
+        digest=digest,
+        approvals=approvals,
+        docker_runner=docker,
+        http_probe=lambda host, port: {"ok": True, "status_code": 200},
+    )
+    assert ["docker", "rm", "-f", "agentteam-db-leftover1"] in docker.commands
+    receipt = json.loads(
+        (approvals.root / ".runtime" / "demo" / "leftover1.json").read_text()
+    )
+    assert receipt["status"] == "reconciled"
+
+
+def test_node_dependencies_are_installed_before_image_build(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "fixture",
+                "scripts": {"start": "node server.js"},
+                "dependencies": {"left-pad": "1.3.0"},
+            }
+        )
+    )
+    (repo / "server.js").write_text("require('http').createServer().listen(8080)\n")
+    _commit(repo)
+    approvals, digest, _manifest = _approve(repo, tmp_path / "approvals")
+    installs: list[list[str]] = []
+    real_run = subprocess.run
+
+    def fake_run(command, cwd=None, **kwargs):
+        if list(command)[:1] == ["npm"]:
+            installs.append(list(command))
+            if cwd is not None:
+                Path(cwd, "node_modules").mkdir()
+            return subprocess.CompletedProcess(command, 0, "", "")
+        return real_run(command, cwd=cwd, **kwargs)
+
+    monkeypatch.setattr(
+        "agentteam_common.runtime_stack.subprocess.run", fake_run
+    )
+    docker = StackDocker()
+    supervise_stack(
+        repo,
+        app_id="demo",
+        repo_id=5,
+        digest=digest,
+        approvals=approvals,
+        docker_runner=docker,
+        http_probe=lambda host, port: {"ok": True, "status_code": 200},
+    )
+    assert ["npm", "install", "--omit=dev"] in installs
+    assert docker.dockerfile_text is not None
+    assert "http.server" not in docker.dockerfile_text
