@@ -7,7 +7,7 @@ handler asleep. The 72-hour trial is not claimed here.
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import restate
 from agentteam_common.scheduler import AppSchedule, admit_slot, mark_due, pause, resume
@@ -24,6 +24,7 @@ def _schedule_from_state(app_id: str, raw: dict[str, object] | None) -> AppSched
         paused=bool(raw.get("paused")),
         generation=int(raw.get("generation") or 1),
         daily_tasks=int(raw.get("daily_tasks") or 0),
+        day=str(raw.get("day") or ""),
         open_prs=int(raw.get("open_prs") or 0),
         due_slots=list(raw.get("due_slots") or []),
         started_slots=list(raw.get("started_slots") or []),
@@ -36,6 +37,7 @@ def _schedule_to_state(schedule: AppSchedule) -> dict[str, object]:
         "paused": schedule.paused,
         "generation": schedule.generation,
         "daily_tasks": schedule.daily_tasks,
+        "day": schedule.day,
         "open_prs": schedule.open_prs,
         "due_slots": list(schedule.due_slots),
         "started_slots": list(schedule.started_slots),
@@ -97,7 +99,10 @@ async def tick(ctx: restate.ObjectContext, slot: int) -> dict[str, object]:
     due_slots = sorted(schedule.due_slots)
     if due_slots:
         latest = due_slots[-1]
-        result = admit_slot(schedule, latest, generation=schedule.generation)
+        today = datetime.fromtimestamp(await ctx.time(), UTC).date().isoformat()
+        result = admit_slot(
+            schedule, latest, generation=schedule.generation, day=today
+        )
         admitted.append({"slot": latest, "result": result})
     ctx.set("schedule", _schedule_to_state(schedule))
     return {

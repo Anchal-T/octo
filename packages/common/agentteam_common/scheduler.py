@@ -16,6 +16,7 @@ class AppSchedule:
     paused: bool = False
     generation: int = 1
     daily_tasks: int = 0
+    day: str = ""  # the UTC day `daily_tasks` counts
     open_prs: int = 0
     max_tasks_per_day: int = 3
     max_open_prs: int = 1
@@ -29,7 +30,12 @@ def mark_due(schedule: AppSchedule, slot: str) -> None:
         schedule.due_slots.append(slot)
 
 
-def admit_slot(schedule: AppSchedule, slot: str, *, generation: int) -> str:
+def admit_slot(
+    schedule: AppSchedule, slot: str, *, generation: int, day: str | None = None
+) -> str:
+    if day is not None and day != schedule.day:
+        schedule.day = day
+        schedule.daily_tasks = 0
     if schedule.paused:
         return "paused"
     if generation != schedule.generation:

@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import secrets
 import shlex
-import subprocess
 import tempfile
 import time
 import tomllib
@@ -182,10 +182,12 @@ def supervise_stack(
                 services,
                 None if not plan["database"] else plan["database"].get("service"),
             )
-            if plan["recipe"] == "node":
-                _install_node_dependencies(tree, plan["package_runtime"] or {})
             dockerfile = _prepare_dockerfile(tree, plan)
             _require_cached_bases(runner, dockerfile)
+            if plan["recipe"] == "node":
+                _install_node_dependencies(
+                    runner, tree, plan["package_runtime"] or {}, run_id, labels
+                )
             image_id = _build_image(
                 runner,
                 tag=f"agentteam-app-{app_id}:{digest[:16]}",
@@ -488,24 +490,41 @@ def _python_start_argv(repo: Path) -> list[str]:
     )
 
 
-def _install_node_dependencies(tree: Path, runtime: dict[str, object]) -> None:
+def _install_node_dependencies(
+    runner: CommandRunner,
+    tree: Path,
+    runtime: dict[str, object],
+    run_id: str,
+    labels: dict[str, str],
+) -> None:
+    """Install in a container: a package's install scripts are the app's own code,
+    and on this machine they could read octo's keys and files."""
     install = runtime.get("install_argv")
     if not install:
         return
     if (tree / "node_modules").is_dir():
         return
-    try:
-        result = subprocess.run(
-            list(install),
-            cwd=tree,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=180.0,
-        )
-    except (OSError, TimeoutError, subprocess.TimeoutExpired) as error:
-        raise RuntimeRunError("node dependency install failed") from error
-    if result.returncode != 0 or not (tree / "node_modules").is_dir():
+    command = [
+        "docker", "run", "--rm", "--pull=never",
+        "--name", f"agentteam-install-{run_id}",
+        "--user", f"{os.getuid()}:{os.getgid()}",
+        "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges",
+        "--memory", "1g",
+        "--pids-limit", "256",
+        "-e", "HOME=/tmp",
+        "-v", f"{tree}:/app",
+        "-w", "/app",
+    ]
+    for key, value in labels.items():
+        command.extend(["--label", f"{key}={value}"])
+    _run_docker(
+        runner,
+        [*command, _PACKAGE_BASE["node"], *install],
+        error="node dependency install failed",
+        timeout_s=180.0,
+    )
+    if not (tree / "node_modules").is_dir():
         raise RuntimeRunError("node dependency install failed")
 
 
@@ -789,10 +808,19 @@ def _service_env_files(tree: Path, service: dict[str, object]) -> list[Path]:
         except ValueError as error:
             raise RuntimeRunError("compose env_file escapes the source tree") from error
         if candidate.is_file():
+            _refuse_host_variables(candidate)
             files.append(candidate)
         elif required:
             raise RuntimeRunError("compose env_file is missing")
     return files
+
+
+def _refuse_host_variables(env_file: Path) -> None:
+    """Docker fills a bare NAME in an env file from the environment octo runs in."""
+    for line in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
+        entry = line.strip()
+        if entry and not entry.startswith("#") and "=" not in entry:
+            raise RuntimeRunError("compose env_file asks for a variable of the host")
 
 
 def _service_command(service: dict[str, object] | None) -> list[str]:

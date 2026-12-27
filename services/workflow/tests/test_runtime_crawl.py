@@ -18,10 +18,10 @@ from urllib.parse import urljoin, urlparse
 
 import pytest
 from agentteam_common.runtime_crawl import (
+    CrawlError,
     CrawlLimits,
     CrawlProfile,
     browser_sidecar_command,
-    CrawlError,
     canonicalize_url,
     crawl_app,
     load_crawl_state,

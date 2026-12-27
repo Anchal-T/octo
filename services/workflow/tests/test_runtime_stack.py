@@ -397,7 +397,23 @@ def test_killed_stack_receipt_is_reconciled_before_the_next_start(tmp_path):
     assert receipt["status"] == "reconciled"
 
 
-def test_node_dependencies_are_installed_before_image_build(tmp_path, monkeypatch):
+class InstallingDocker(StackDocker):
+    """Does what npm does in the mounted folder, and keeps the order of commands."""
+
+    def __call__(self, args, timeout_s=60.0):
+        command = list(args)
+        if "npm" in command:
+            self.commands.append(command)
+            tree = command[command.index("-v") + 1].removesuffix(":/app")
+            Path(tree, "node_modules").mkdir()
+            return subprocess.CompletedProcess(command, 0, "", "")
+        return super().__call__(args, timeout_s=timeout_s)
+
+
+def test_node_dependencies_are_installed_in_a_container_before_the_build(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("GROQ_API_KEY", "example-key")
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "package.json").write_text(
@@ -412,21 +428,7 @@ def test_node_dependencies_are_installed_before_image_build(tmp_path, monkeypatc
     (repo / "server.js").write_text("require('http').createServer().listen(8080)\n")
     _commit(repo)
     approvals, digest, _manifest = _approve(repo, tmp_path / "approvals")
-    installs: list[list[str]] = []
-    real_run = subprocess.run
-
-    def fake_run(command, cwd=None, **kwargs):
-        if list(command)[:1] == ["npm"]:
-            installs.append(list(command))
-            if cwd is not None:
-                Path(cwd, "node_modules").mkdir()
-            return subprocess.CompletedProcess(command, 0, "", "")
-        return real_run(command, cwd=cwd, **kwargs)
-
-    monkeypatch.setattr(
-        "agentteam_common.runtime_stack.subprocess.run", fake_run
-    )
-    docker = StackDocker()
+    docker = InstallingDocker()
     supervise_stack(
         repo,
         app_id="demo",
@@ -436,6 +438,39 @@ def test_node_dependencies_are_installed_before_image_build(tmp_path, monkeypatc
         docker_runner=docker,
         http_probe=lambda host, port: {"ok": True, "status_code": 200},
     )
-    assert ["npm", "install", "--omit=dev"] in installs
+    install = next(command for command in docker.commands if "npm" in command)
+    build = next(c for c in docker.commands if c[:2] == ["docker", "build"])
+    assert docker.commands.index(install) < docker.commands.index(build)
+    assert install[-4:] == ["node:22-alpine", "npm", "install", "--omit=dev"]
+    # An install script gets the app's folder and nothing of octo's.
+    assert install.count("-v") == 1
+    assert [install[i + 1] for i, item in enumerate(install) if item == "-e"] == [
+        "HOME=/tmp"
+    ]
+    assert install[install.index("--cap-drop") + 1] == "ALL"
     assert docker.dockerfile_text is not None
     assert "http.server" not in docker.dockerfile_text
+
+
+def test_compose_env_file_cannot_ask_for_a_variable_of_the_host(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "Dockerfile").write_text("FROM scratch\nEXPOSE 8000\n")
+    (repo / "app.env").write_text("# settings\nMODE=demo\nGROQ_API_KEY\n")
+    (repo / "compose.yaml").write_text(
+        "services:\n  web:\n    build: .\n    env_file: app.env\n"
+    )
+    _commit(repo)
+    approvals, digest, _manifest = _approve(repo, tmp_path / "approvals")
+    docker = StackDocker()
+    with pytest.raises(RuntimeRunError, match="variable of the host"):
+        supervise_stack(
+            repo,
+            app_id="demo",
+            repo_id=5,
+            digest=digest,
+            approvals=approvals,
+            docker_runner=docker,
+            http_probe=lambda host, port: {"ok": True, "status_code": 200},
+        )
+    assert not any("--env-file" in command for command in docker.commands)

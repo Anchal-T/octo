@@ -482,13 +482,16 @@ def _probe_isolation(
                 ],
                 timeout_s=10.0,
             )
-            denied[name] = result.returncode != 0
+            # 1 is Python failing to connect. Docker's own failures, such as joining
+            # an app that already stopped, are 125 and up, and prove nothing.
+            denied[name] = result.returncode == 1
         except (OSError, TimeoutError, ValueError):
-            denied[name] = True
+            denied[name] = False
+    answered = bool(local.get("ok") or local.get("status_code"))
     return {
         "local_ok": bool(local.get("ok")),
         "egress_denied": denied,
-        "blocked": all(denied.values()),
+        "blocked": answered and all(denied.values()),
     }
 
 

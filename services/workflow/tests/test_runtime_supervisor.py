@@ -245,6 +245,24 @@ def test_supervise_is_not_ready_when_isolation_is_not_blocked(tmp_path, capsys):
     assert result["isolation"]["blocked"] is False
 
 
+@pytest.mark.parametrize(("exit_code", "answers"), [(125, True), (1, False)])
+def test_isolation_is_not_proven_when_the_app_or_the_probe_did_not_run(
+    exit_code, answers, monkeypatch
+):
+    from agentteam_common import runtime_supervisor
+
+    monkeypatch.setattr(runtime_supervisor.time, "sleep", lambda _seconds: None)
+
+    def runner(command, timeout_s=60.0):
+        if "127.0.0.1" in " ".join(command):
+            payload = {"ok": answers, "status_code": 200 if answers else 0}
+            return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
+        return subprocess.CompletedProcess(command, exit_code, "", "")
+
+    result = runtime_supervisor._probe_isolation(runner, "app", 8080)
+    assert result["blocked"] is False
+
+
 def test_cleanup_failed_receipts_are_reconciled(tmp_path):
     from agentteam_common.runtime_run import reconcile_owned_runtime
     from agentteam_common.runtime_state import write_receipt

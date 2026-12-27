@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -10,9 +10,13 @@ class FakeObjectContext:
         self._key = key
         self.state = {}
         self.scheduled = []
+        self.now = datetime(2026, 12, 23, 10, tzinfo=UTC)
 
     def key(self):
         return self._key
+
+    async def time(self):
+        return self.now.timestamp()
 
     async def get(self, key, *, type_hint=None):
         return self.state.get(key)
@@ -50,3 +54,19 @@ async def test_caretaker_tick_coalesces_and_starts_latest_due_slot():
     results = {item["slot"]: item["result"] for item in tick["admitted"]}
     assert results["2026-12-23T10:10:00Z"] == "started"
     assert "2026-12-23T10:00:00Z" in ctx.state["schedule"]["coalesced_slots"]
+
+
+@pytest.mark.anyio
+async def test_caretaker_starts_work_again_the_day_after_the_cap_was_reached():
+    ctx = FakeObjectContext()
+    await caretaker_mod.start(ctx, None)
+
+    async def tick_with(slot, number):
+        await caretaker_mod.mark(ctx, slot)
+        return (await caretaker_mod.tick(ctx, number))["admitted"][-1]["result"]
+
+    results = [await tick_with(f"2026-12-23T10:0{n}:00Z", n) for n in range(4)]
+    assert results == ["started", "started", "started", "task-cap"]
+    ctx.now += timedelta(days=1)
+    assert await tick_with("2026-12-24T10:00:00Z", 4) == "started"
+    assert ctx.state["schedule"]["daily_tasks"] == 1
