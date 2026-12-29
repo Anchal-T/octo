@@ -26,6 +26,8 @@ GITHUB_APP_JWT_TTL_S = 540
 GITHUB_APP_TOKEN_REFRESH_BUFFER_S = 300
 GITHUB_ARCHIVE_MAX_BYTES = 200 * 1024 * 1024
 APP_CHECKS_PER_DAY = 3
+# Every check spends AI credits, so a person gets this many in a calendar month (UTC).
+APP_CHECKS_PER_MONTH = 3
 APP_CHECK_WORKFLOW = "Anchal-T/octo/.github/workflows/app-check.yml@refs/heads/main"
 # octo works on any repository its owner connects. These two are other people's
 # projects that the demo and the evaluation copy, so it must never write to them.
@@ -88,6 +90,11 @@ class GithubSettings:
     app_checks_run_on: str = "server"
     # The one workflow whose runs may use octo's models and open its pull requests.
     app_check_workflow: str = APP_CHECK_WORKFLOW
+    # People who may have more checks a month than everybody else: Clerk user id -> how many.
+    app_checks_more: Mapping[str, int] = field(default_factory=dict)
+
+    def checks_per_month(self, clerk_user_id: str) -> int:
+        return self.app_checks_more.get(clerk_user_id, APP_CHECKS_PER_MONTH)
 
     @property
     def auth_mode(self) -> Literal["app", "pat", "none"]:
@@ -182,6 +189,13 @@ class GithubSettings:
             if login.strip()
         )
 
+        app_checks_more: dict[str, int] = {}
+        for item in filter(None, (part.strip() for part in source.get("APP_CHECKS_MORE", "").split(","))):
+            person, _, number = item.partition("=")
+            if not person.strip() or re.fullmatch(r"[0-9]{1,4}", number.strip()) is None:
+                raise SettingsError("APP_CHECKS_MORE must look like user_abc=10,user_def=5")
+            app_checks_more[person.strip()] = int(number)
+
         return cls(
             token=source.get("GITHUB_TOKEN", ""),
             app_id=app_id,
@@ -210,6 +224,7 @@ class GithubSettings:
             edge_token=source.get("GITHUB_EDGE_TOKEN", "").strip(),
             app_checks_run_on=source.get("APP_CHECKS_RUN_ON", "").strip().lower() or "server",
             app_check_workflow=source.get("APP_CHECK_WORKFLOW", "").strip() or APP_CHECK_WORKFLOW,
+            app_checks_more=app_checks_more,
         )
 
     def validate_for_start(self) -> None:

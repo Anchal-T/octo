@@ -168,7 +168,7 @@ class Backend:
             if error.status != 429:
                 raise
             # Used up: what is known without a model is still worth telling.
-            return not_asked(request, "models_used_up", "the model calls for today or for this check are used up")
+            return not_asked(request, "models_used_up", "the model calls for now or for this check are used up")
         return ModelOutcome.model_validate(answer.json())
 
     def offer(self, finding_id: str) -> dict[str, Any] | None:

@@ -42,7 +42,7 @@ If something did break, octo checks that it still works on the older commit, the
 2. Add the one workflow file it shows you.
 3. Start a check and watch each step as it happens.
 
-Checks run as a GitHub Actions job in your own repo, which is free for public repos.
+Checks run as a GitHub Actions job in your own repo, which is free for public repos. You get 3 checks a month. A check that can't start your app doesn't count. Need more? [Ask here](https://github.com/Anchal-T/octo/issues/new?title=More%20checks%2C%20please).
 
 ### If octo can't start your app
 

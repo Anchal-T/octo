@@ -75,6 +75,7 @@ export default defineConfig({
         connect: resolve(rootDir, 'connect/index.html'),
         run: resolve(rootDir, 'run/index.html'),
         app: resolve(rootDir, 'app/index.html'),
+        notFound: resolve(rootDir, '404.html'),
       },
     },
   },

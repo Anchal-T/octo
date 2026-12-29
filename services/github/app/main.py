@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 from agentteam_contracts import (
+    AppCheckAllowance,
     AppCheckRequest,
     AppCheckState,
     AppMap,
@@ -33,8 +34,11 @@ from .check_story import fetch_story, read_events, read_picture
 from .clerk_auth import ClerkAuthError, ClerkJwtVerifier, ClerkVerifier
 from .client import GithubClient, GithubFailure
 from .connections import (
+    WAITING,
+    MonthUsedUp,
     RepoConnection,
     RepoConnectionError,
+    app_check_allowance,
     connect_repo,
     disconnect_repo,
     get_connection,
@@ -47,7 +51,6 @@ from .durable import DurableCopy, DurableError
 from .github_checks import (
     MAX_BODY_BYTES,
     RUNNER_PREFIX,
-    WAITING,
     add_check,
     dispatch,
     is_set_up,
@@ -586,7 +589,8 @@ def create_app(
             raise HTTPException(status_code=404, detail="checks don't need a file here")
         async with _reaching_repo():
             access = await active.repos.access(record.repo_full_name)
-            return await setup_state(access, active.settings.app_check_workflow)
+            setup = await setup_state(access, active.settings.app_check_workflow)
+        return setup.model_copy(update={"allowance": _allowance(active, record)})
 
     @app.get("/v1/connections/me/check", response_model=AppCheckState | None)
     async def read_app_check(
@@ -652,12 +656,20 @@ def create_app(
                         **setup_needed(record.repo_full_name, branch, active.settings.app_check_workflow),
                     },
                 )
-        run_id = reserve_app_check(
-            active.store,
-            record.repo_id,
-            active.poller.clock(),
-            per_day=APP_CHECKS_PER_DAY,
-        )
+        try:
+            run_id = reserve_app_check(
+                active.store,
+                record.clerk_user_id,
+                record.repo_id,
+                active.poller.clock(),
+                per_day=APP_CHECKS_PER_DAY,
+                per_month=active.settings.checks_per_month(record.clerk_user_id),
+            )
+        except MonthUsedUp as error:
+            raise HTTPException(
+                status_code=429,
+                detail={"reason": "month_used_up", **_allowance(active, record).model_dump(mode="json")},
+            ) from error
         if run_id is None:
             raise HTTPException(
                 status_code=429,
@@ -708,6 +720,13 @@ def _choose_one(detail: str, repos: list[VerifiedRepoInstallation]) -> JSONRespo
                 for repo in repos
             ],
         },
+    )
+
+
+def _allowance(active: Runtime, record: RepoConnection) -> AppCheckAllowance:
+    return app_check_allowance(
+        active.store, record.clerk_user_id, record.repo_id, active.poller.clock(),
+        per_month=active.settings.checks_per_month(record.clerk_user_id),
     )
 
 

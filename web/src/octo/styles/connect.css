@@ -138,6 +138,8 @@
 .connect__step-detail[hidden],
 .connect__step-detail > [hidden] { display: none; }
 
+.connect__fine { font-size: var(--text-sm); line-height: 1.55; color: var(--muted); text-wrap: pretty; }
+
 /* The file to add, inside step 03. */
 #check-results { width: 100%; display: grid; gap: var(--space-sm); justify-items: start; }
 #check-results:empty { display: none; }

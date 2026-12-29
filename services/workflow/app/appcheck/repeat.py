@@ -448,7 +448,7 @@ async def run_app_repeat(
             except Exception as error:  # noqa: BLE001 - one journey must not lose the others
                 failed(journey, error)
 
-        stopped = "" if may_ask_models else "octo couldn't look into the cause today"
+        stopped = "" if may_ask_models else "octo couldn't look into the cause this time"
         for item in explain_these:
             journey = item.journey
             where = _stopped_at(journey, item.proof)

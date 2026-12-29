@@ -98,7 +98,7 @@ def test_v1_fixture_migrates_to_v2_with_admission_and_attempted_comments(tmp_pat
     assert store.count_admitted_since(NOW - timedelta(hours=1)) == 1
     with store.connection() as connection:
         assert (
-            connection.execute("SELECT version FROM schema_version").fetchone()[0] == 5
+            connection.execute("SELECT version FROM schema_version").fetchone()[0] == 6
         )
         admission = connection.execute(
             "SELECT issue_key, attempt, admitted_at FROM admission"
@@ -215,9 +215,9 @@ def test_store_refuses_a_newer_schema_version(tmp_path):
     path = str(tmp_path / "github.sqlite")
     Store(path)
     with sqlite3.connect(path) as connection:
-        connection.execute("UPDATE schema_version SET version = 6")
+        connection.execute("UPDATE schema_version SET version = 7")
 
-    with pytest.raises(SchemaVersionError, match="6"):
+    with pytest.raises(SchemaVersionError, match="7"):
         Store(path)
 
 
@@ -337,7 +337,7 @@ def test_a_version_4_file_gets_the_new_columns_and_keeps_its_checks(tmp_path):
     store = Store(path)
 
     with store.connection() as connection:
-        assert connection.execute("SELECT version FROM schema_version").fetchone()[0] == 5
+        assert connection.execute("SELECT version FROM schema_version").fetchone()[0] == 6
         check = connection.execute("SELECT * FROM app_checks").fetchone()
         assert (check["kind"], check["models_used"]) == ("explore", 0)
         assert connection.execute("SELECT event FROM app_check_run").fetchone()[0] == "repository_dispatch"

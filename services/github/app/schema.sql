@@ -129,7 +129,9 @@ CREATE TABLE IF NOT EXISTS app_checks (
     day TEXT NOT NULL,
     number INTEGER NOT NULL,
     kind TEXT NOT NULL DEFAULT 'explore',
-    models_used INTEGER NOT NULL DEFAULT 0
+    models_used INTEGER NOT NULL DEFAULT 0,
+    -- Who asked for it. Null for a repeat, and for checks from before this was kept.
+    clerk_user_id TEXT
 );
 CREATE INDEX IF NOT EXISTS app_checks_repo ON app_checks(repo_id, day, number);
 -- Where a check that runs on GitHub's machines has got to. No row: the workflow

@@ -156,6 +156,7 @@ _V5_COLUMNS = {
         "opened_at TEXT",
     ),
 }
+_V6_COLUMNS = {"app_checks": ("clerk_user_id TEXT",)}
 
 
 def _capture_script() -> str:
@@ -275,8 +276,11 @@ class Store:
                 self._migrate_v3_to_v4(connection)
                 version = 4
             if version == 4:
-                self._migrate_v4_to_v5(connection)
-            elif version is not None and version != 5:
+                self._add_columns(connection, _V5_COLUMNS, 5)
+                version = 5
+            if version == 5:
+                self._add_columns(connection, _V6_COLUMNS, 6)
+            elif version is not None and version != 6:
                 raise SchemaVersionError(
                     f"unsupported GitHub schema version: {[version]}"
                 )
@@ -285,8 +289,8 @@ class Store:
                 "SELECT version FROM schema_version"
             ).fetchall()
             if not versions:
-                connection.execute("INSERT INTO schema_version(version) VALUES (5)")
-            elif len(versions) != 1 or versions[0]["version"] != 5:
+                connection.execute("INSERT INTO schema_version(version) VALUES (6)")
+            elif len(versions) != 1 or versions[0]["version"] != 6:
                 value = [row["version"] for row in versions]
                 raise SchemaVersionError(f"unsupported GitHub schema version: {value}")
 
@@ -766,15 +770,16 @@ class Store:
         finally:
             connection.execute("PRAGMA foreign_keys=ON")
 
-    def _migrate_v4_to_v5(self, connection: sqlite3.Connection) -> None:
+    @staticmethod
+    def _add_columns(connection: sqlite3.Connection, added: dict[str, tuple[str, ...]], version: int) -> None:
         connection.execute("BEGIN IMMEDIATE")
         try:
-            for table, columns in _V5_COLUMNS.items():
+            for table, columns in added.items():
                 here = {row["name"] for row in connection.execute(f"PRAGMA table_info({table})")}
                 for column in columns:
                     if here and column.split()[0] not in here:
                         connection.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
-            connection.execute("UPDATE schema_version SET version = 5")
+            connection.execute("UPDATE schema_version SET version = ?", (version,))
             connection.commit()
         except Exception:
             connection.rollback()

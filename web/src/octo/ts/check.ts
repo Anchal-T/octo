@@ -1,5 +1,5 @@
 // Step 3 on /connect/: lets octo try the connected app. Watching it happens on /run/.
-import { askCheck, askSetup, outcomeOf, type AppSetup, type Setup, type Token } from './check-api';
+import { ASK_FOR_MORE, askCheck, askSetup, checksLeft, outcomeOf, usedUp, type Allowance, type AppSetup, type Setup, type Token } from './check-api';
 import { ROUTES } from './clerk';
 import { el } from './dom';
 
@@ -13,7 +13,8 @@ export function showCheck(root: HTMLElement, token: Token): void {
   const detail = root.querySelector<HTMLElement>('#check-detail');
   const update = root.querySelector<HTMLElement>('#check-update');
   const app = root.querySelector<HTMLAnchorElement>('#check-app');
-  if (!step || !state || !status || !results || !button || !watch || !detail || !update || !app) return;
+  const left = root.querySelector<HTMLElement>('#check-left');
+  if (!step || !state || !status || !results || !button || !watch || !detail || !update || !app || !left) return;
 
   detail.hidden = false;
   step.classList.replace('connect__step--later', 'connect__step--now');
@@ -45,9 +46,18 @@ export function showCheck(root: HTMLElement, token: Token): void {
     offer('i’ve added it, try my app', null);
   }
 
+  function showUsedUp(allowance: Allowance): void {
+    left!.replaceChildren(usedUp(allowance), ' ', askForMore());
+    button!.hidden = true;
+  }
+
   // An older file only lets octo work when someone asks it to.
   async function offerUpdate(): Promise<void> {
     const setup = await askSetup(token);
+    if (setup?.allowance) {
+      if (setup.allowance.left) left!.textContent = checksLeft(setup.allowance);
+      else showUsedUp(setup.allowance);
+    }
     if (setup?.state !== 'update') return;
     update!.replaceChildren(...updateNotice(setup));
     update!.hidden = false;
@@ -59,6 +69,9 @@ export function showCheck(root: HTMLElement, token: Token): void {
     results!.replaceChildren();
     if (answer.kind === 'setup') {
       askForSetup(answer.setup);
+    } else if (answer.kind === 'used_up') {
+      status!.textContent = 'octo didn’t start a new check.';
+      showUsedUp(answer.allowance);
     } else if (answer.kind !== 'check') {
       status!.textContent = answer.kind === 'problem' ? answer.message : 'Connect a repo first.';
       offer('try my app', null);
@@ -85,8 +98,16 @@ export function showCheck(root: HTMLElement, token: Token): void {
     status.textContent = 'Starting…';
     void load('POST');
   });
-  void load('GET');
-  void offerUpdate();
+  // One after the other: how many checks are left decides whether the button stays.
+  void load('GET').then(offerUpdate);
+}
+
+function askForMore(): HTMLElement {
+  const link = el('a', 'connect__link', 'ask for more checks');
+  link.href = ASK_FOR_MORE;
+  link.target = '_blank';
+  link.rel = 'noopener';
+  return link;
 }
 
 function updateNotice(setup: AppSetup): HTMLElement[] {
