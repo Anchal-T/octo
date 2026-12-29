@@ -46,7 +46,7 @@ function whenIdle(task: () => void): void {
 function wire(clerk: Clerk, routes: ClerkModule['ROUTES']): void {
   const slot = document.querySelector<HTMLElement>('[data-nav-account]');
   const mount = slot?.querySelector<HTMLDivElement>('div[data-nav-user]') ?? null;
-  const ctas = Array.from(document.querySelectorAll<HTMLAnchorElement>(`a[href="${routes.signIn}"]`)).filter(
+  const ctas = Array.from(document.querySelectorAll<HTMLAnchorElement>(`a[href="${routes.signUp}"]`)).filter(
     (link) => link.textContent?.replace(/\s+/g, ' ').trim().toLowerCase() === CTA_TEXT,
   );
   let signedIn = false;
@@ -54,7 +54,7 @@ function wire(clerk: Clerk, routes: ClerkModule['ROUTES']): void {
   const show = (next: boolean) => {
     if (next === signedIn) return;
     signedIn = next;
-    for (const link of ctas) link.setAttribute('href', next ? routes.afterAuth : routes.signIn);
+    for (const link of ctas) link.setAttribute('href', next ? routes.afterAuth : routes.signUp);
     if (!slot || !mount) return;
     if (next) {
       clerk.mountUserButton(mount);

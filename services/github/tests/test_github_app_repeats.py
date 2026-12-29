@@ -1,7 +1,7 @@
 """Repeats: GitHub starts them on a push or pull request, and the owner is told how it went."""
 
 import time
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import jwt
@@ -9,6 +9,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from services.github.app import github_checks
+from services.github.app.connections import checks_this_month
 from services.github.app.report import status
 from services.github.app.settings import APP_CHECK_WORKFLOW, APP_CHECKS_PER_DAY
 from services.github.tests.test_github_app_checks import NOW, World
@@ -646,3 +647,82 @@ async def test_the_map_links_only_runs_that_can_still_be_watched(tmp_path):
     assert await runs() == {NEWER: None, NEW: broken, OLD: None}
     worse = await repeat(902, HEAD, "broke")
     assert await runs() == {HEAD: worse, NEWER: None, NEW: None, OLD: None}
+
+
+async def ask_and_finish(world, headers, run, **result):
+    """A check that somebody asked for, as far as its result."""
+    asked = await world.website("POST", "/v1/connections/me/check", headers=headers)
+    if asked.status_code != 202:
+        return asked
+    run_id, bearer = asked.json()["run_id"], token("repository_dispatch", run)
+    await world.runner("POST", f"{run_id}/start", bearer)
+    done = {"run_id": run_id, "repo": "x/y", "status": "completed"} | result
+    assert (await world.runner("POST", f"{run_id}/finish", bearer, done)).status_code == 204
+    return asked
+
+
+@pytest.mark.anyio
+async def test_a_person_gets_three_checks_a_month_then_hears_when_there_are_more(tmp_path):
+    world = RunnerWorld(tmp_path)
+    world.file = "on: [push, pull_request]"
+    clock = {"now": NOW}
+    world.runtime.poller.clock = lambda: clock["now"]
+
+    async def left():
+        return (await world.website("GET", "/v1/connections/me/setup")).json()["allowance"]
+
+    assert await left() == {"limit": 3, "left": 3, "again_on": "2027-01-01"}
+    # Its app never started, so no model was asked and it is not counted.
+    await ask_and_finish(world, ME, 1, status="could_not_start", reason="no start command")
+    assert (await left())["left"] == 3
+    for number in range(3):
+        clock["now"] = NOW + timedelta(days=number)
+        assert (await ask_and_finish(world, ME, 10 + number)).status_code == 202
+    clock["now"] = NOW + timedelta(days=4)
+    refused = await ask_and_finish(world, ME, 20)
+    assert refused.status_code == 429
+    assert refused.json()["detail"] == {"reason": "month_used_up", "limit": 3, "left": 0, "again_on": "2027-01-01"}
+
+    # Neither another account on this repo nor another repo on this account brings new ones.
+    world.connect("second-user", "example-org/shop", 2)
+    assert (await ask_and_finish(world, {"Authorization": "Bearer second-user"}, 21)).status_code == 429
+    with world.runtime.store.connection() as connection:
+        assert checks_this_month(connection, "example-user", 999, clock["now"]) == 3
+        assert checks_this_month(connection, "somebody-else", 999, clock["now"]) == 0
+
+    clock["now"] = datetime(2027, 1, 1, tzinfo=UTC)
+    assert (await left())["left"] == 3
+    assert (await ask_and_finish(world, ME, 30)).status_code == 202
+
+
+@pytest.mark.anyio
+async def test_some_people_may_have_more_checks(tmp_path):
+    world = RunnerWorld(tmp_path, app_checks_more={"example-user": 4})
+    world.file = "on: [push, pull_request]"
+    for number in range(4):
+        world.runtime.poller.clock = lambda number=number: NOW + timedelta(days=number)
+        assert (await ask_and_finish(world, ME, 10 + number)).status_code == 202
+    assert (await ask_and_finish(world, ME, 20)).json()["detail"]["reason"] == "month_used_up"
+
+
+@pytest.mark.anyio
+async def test_a_check_github_never_picked_up_is_not_counted(tmp_path):
+    world = RunnerWorld(tmp_path)
+    world.file = "on: [push, pull_request]"
+    await world.website("POST", "/v1/connections/me/check")
+    with world.runtime.store.connection() as connection:
+        assert checks_this_month(connection, "example-user", 2, NOW + timedelta(minutes=14)) == 1
+        assert checks_this_month(connection, "example-user", 2, NOW + timedelta(minutes=16)) == 0
+
+
+@pytest.mark.anyio
+async def test_repeats_ask_models_only_so_often_in_a_month(tmp_path, monkeypatch):
+    monkeypatch.setattr(github_checks, "MODEL_REPEATS_PER_MONTH", 1)
+    world = RunnerWorld(tmp_path)
+    await world.explore([journey(A)])
+    first = await world.runner("POST", "open", token(run=1))
+    check = github_checks.read_check(world.runtime.store, first.json()["run_id"])
+    assert github_checks.claim_models(world.runtime.store, check) is True
+    with world.runtime.store.connection() as connection:
+        assert not github_checks._models_left(connection, 2, "20261231", None)
+        assert github_checks._models_left(connection, 2, "20270101", None)

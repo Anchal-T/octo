@@ -1,6 +1,6 @@
 """What octo is asked to try out, and what it found."""
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import Field
@@ -219,6 +219,14 @@ class AppMap(Contract):
     rows: list[AppMapRow] = Field(default_factory=list)
 
 
+class AppCheckAllowance(Contract):
+    """How many checks a person may still ask for this month."""
+
+    limit: int = Field(ge=0)
+    left: int = Field(ge=0)
+    again_on: date  # when the next month's checks start (UTC)
+
+
 class AppSetup(Contract):
     """Whether the repo's workflow file lets octo work."""
 
@@ -227,3 +235,4 @@ class AppSetup(Contract):
     path: str
     content: str
     url: str  # where on GitHub to add or edit the file
+    allowance: AppCheckAllowance | None = None

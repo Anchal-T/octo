@@ -1,3 +1,5 @@
+import pytest
+
 import services.github.app.settings as settings_module
 from services.github.app.settings import GithubSettings, SettingsError
 
@@ -102,3 +104,10 @@ def test_process_own_issues_rejects_unrecognised_values():
         assert "GITHUB_PROCESS_OWN_ISSUES" in str(error)
     else:
         raise AssertionError("unrecognised value was accepted")
+
+
+def test_people_with_more_checks_are_named_by_user_id():
+    settings = GithubSettings.from_env({"APP_CHECKS_MORE": "user_a=10, user_b=0"})
+    assert [settings.checks_per_month(person) for person in ("user_a", "user_b", "user_c")] == [10, 0, 3]
+    with pytest.raises(SettingsError, match="APP_CHECKS_MORE"):
+        GithubSettings.from_env({"APP_CHECKS_MORE": "user_a"})

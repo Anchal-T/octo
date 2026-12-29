@@ -11,8 +11,9 @@ The design lives in Figma: [octo landing, full page and hero animation storyboar
 - **`/`** (`index.html`): the landing page. Every made-up app, repo and screen on it is sample data and is labelled as such. Its "look after my app" and "sign in" links start the Clerk flow (sign in or sign up); for signed-in visitors the nav shows their account button.
 - **`/sign-in/`** (`sign-in/index.html`): sign in with Clerk.
 - **`/sign-up/`** (`sign-up/index.html`): create an account with Clerk.
-- **`/connect/`** (`connect/index.html`): where people land after signing in or up. They connect the GitHub repo their app lives in, then let octo try the app. Any repo works, a fork or not.
+- **`/connect/`** (`connect/index.html`): where people land after signing in or up. They connect the GitHub repo their app lives in, then let octo try the app. Any repo works, a fork or not. Each person gets 3 checks a month (`APP_CHECKS_PER_MONTH` in the github service); the page says how many are left and where to ask for more (`ASK_FOR_MORE` in `check-api.ts`).
 - **`/run/`** (`run/index.html`): the latest check. It shows every step octo takes in the app with a picture, live while it runs and as a recording afterwards, then what broke, the fix, and a journal of every model call. Only the signed-in owner of the repo can see it. `?run=<id>` shows one particular check, for example one octo started after a push.
+- **`404.html`**: what Vercel shows for an address that isn't a page.
 - **`/app/`** (`app/index.html`): what people do in the app, as a grid with one row per thing and one column per commit, newest first. A broken mark opens where it stopped, why, the commit that caused it and the pull request. Signed-in owner only.
 
 ## Sign-in and the publishable key

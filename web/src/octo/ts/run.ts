@@ -1,6 +1,6 @@
 // /run/: watch octo use the app while it happens, and look back at it afterwards.
 import {
-  askCheck, count, fetchPicture, isReal, outcomeOf, type Activity, type Check, type Result, type Token,
+  ASK_FOR_MORE, askCheck, count, fetchPicture, isReal, outcomeOf, usedUp, type Activity, type Check, type Result, type Token,
 } from './check-api';
 import { loadClerk, ROUTES, type Clerk } from './clerk';
 import { duration, el, say } from './dom';
@@ -260,6 +260,12 @@ async function watch(token: Token): Promise<void> {
       if (runId) window.history.replaceState(null, '', ROUTES.run); // the new check, not the one named before
       runId = null;
       await look();
+    }
+    else if (answer.kind === 'used_up') {
+      page?.close();
+      page = null;
+      empty('That’s all for this month', usedUp(answer.allowance),
+        linkTo(ASK_FOR_MORE, 'ask for more checks'), linkTo(ROUTES.run, 'back to the last run', 'secondary'));
     }
     else if (answer.kind === 'problem') {
       page?.close();

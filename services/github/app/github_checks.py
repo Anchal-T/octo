@@ -59,7 +59,7 @@ from .check_story import (
     save_story,
 )
 from .client import GithubFailure
-from .connections import connection_for_repo
+from .connections import WAIT_FOR_START, WAITING, connection_for_repo
 from .journeys import Tried, apply, goals, read_journeys
 from .jwks import JwksError, JwksKeys, JwksUnavailable
 from .pr_service import open_draft_pull_request
@@ -79,8 +79,6 @@ AUDIENCE = "octo"
 _ISSUER = "https://token.actions.githubusercontent.com"
 _JWKS_URL = f"{_ISSUER}/.well-known/jwks"
 
-WAITING = "waiting_for_github"
-WAIT_FOR_START = timedelta(minutes=15)
 # The workflow stops itself after 60 minutes, so a longer silence means it is gone.
 WAIT_FOR_STAGE = timedelta(minutes=70)
 MODEL_CALLS_PER_CHECK = 250
@@ -91,6 +89,8 @@ PULL_REQUEST_REPEATS_PER_DAY = 20
 # Of a day's repeats of one repo, how many may ask a model why something stopped working.
 MODEL_REPEATS_PER_DAY = 3
 MODEL_PULL_REQUEST_REPEATS_PER_DAY = 2
+# And of a month's. Pushes are not checks a person asked for, so they have their own.
+MODEL_REPEATS_PER_MONTH = 3
 _DISPATCH = "repository_dispatch"
 _REPEAT_EVENTS = {"push", "pull_request"}
 _SETUP_FILE_BYTES = 20_000
@@ -267,6 +267,12 @@ def _repeats(connection: sqlite3.Connection, repo_id: int, day: str, models: str
 
 
 def _models_left(connection: sqlite3.Connection, repo_id: int, day: str, pull_request: int | None) -> bool:
+    month = connection.execute(
+        "SELECT COUNT(*) FROM app_checks WHERE repo_id = ? AND day LIKE ? AND kind = 'repeat' AND models_used = 1",
+        (repo_id, day[:6] + "%"),
+    ).fetchone()[0]
+    if month >= MODEL_REPEATS_PER_MONTH:
+        return False
     total, pulls = _repeats(connection, repo_id, day, "AND c.models_used = 1")
     return total < MODEL_REPEATS_PER_DAY and (pull_request is None or pulls < MODEL_PULL_REQUEST_REPEATS_PER_DAY)
 
@@ -278,7 +284,7 @@ def may_ask_models(store: Store, check: CheckRow) -> bool:
 
 
 def claim_models(store: Store, check: CheckRow) -> bool:
-    """Mark that this repeat asks models, unless today's are used up. One step, so two can't both slip in."""
+    """Mark that this repeat asks models, unless they are used up. One step, so two can't both slip in."""
     with store.connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
         used = connection.execute("SELECT models_used FROM app_checks WHERE run_id = ?", (check.run_id,)).fetchone()
@@ -560,7 +566,7 @@ def runner_router(runtime: Callable[[Request], Runtime]) -> APIRouter:
         if body.run_id.partition(":")[0] != run_id or body.role not in _ROLES:
             raise HTTPException(422, "that call does not belong to this check")
         if check.kind == "repeat" and not claim_models(active.store, check):
-            raise HTTPException(429, "today's repeats that may ask models are used up")
+            raise HTTPException(429, "the repeats that may ask models are used up")
         spend(run_id)
         call = body.model_copy(
             # The run may not choose its model, or how much octo trusts what it sends.

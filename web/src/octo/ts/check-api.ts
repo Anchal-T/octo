@@ -57,12 +57,15 @@ export type Check = {
 };
 export type Setup = { path: string; content: string; url: string };
 /** Whether the repo's workflow file lets octo work. `update`: it can't see pushes yet. */
-export type AppSetup = Setup & { state: 'ready' | 'update' | 'missing' };
+export type AppSetup = Setup & { state: 'ready' | 'update' | 'missing'; allowance?: Allowance | null };
+/** How many checks a person may still ask for this month. `again_on` is a date in UTC. */
+export type Allowance = { limit: number; left: number; again_on: string };
 export type Token = () => Promise<string | null>;
 export type Answer =
   | { kind: 'check'; check: Check | null }
   | { kind: 'setup'; setup: Setup }
   | { kind: 'not_connected' }
+  | { kind: 'used_up'; allowance: Allowance }
   // `passing` problems may be gone a moment later, for example while octo restarts.
   | { kind: 'problem'; message: string; passing: boolean };
 
@@ -84,6 +87,10 @@ export async function askCheck(token: Token, method: 'GET' | 'POST' = 'GET', aft
     }
     if (res.status === 404) return { kind: 'not_connected' };
     if (res.status === 403) return problem('octo can’t open this repo any more. Give it access again on GitHub, or connect a different repo.');
+    if (res.status === 429) {
+      const { detail } = (await res.json()) as { detail: unknown };
+      if (typeof detail === 'object' && detail !== null && 'again_on' in detail) return { kind: 'used_up', allowance: detail as Allowance };
+    }
     if (res.status === 429) return problem('octo has tried your app as often as it can today. Come back tomorrow.');
     return problem('octo can’t try apps right now. Try again later.', res.status >= 500);
   } catch {
@@ -130,6 +137,18 @@ function repeatOf(outcomes: { outcome: string }[]): string {
   if (broke) return `${did} ${broke} broke.`;
   if (works === outcomes.length) return `${did} ${works === 1 ? 'It still works.' : 'All still work.'}`;
   return `${did} ${works} still ${works === 1 ? 'works' : 'work'}.`;
+}
+
+/** Where people ask for more checks. Public, and needs only the GitHub account they already use here. */
+export const ASK_FOR_MORE = `https://github.com/Anchal-T/octo/issues/new?title=${encodeURIComponent('More checks, please')}&body=${encodeURIComponent('My GitHub username and the repo I connected:\n\nWhat I am building:\n')}`;
+
+export function usedUp({ limit, again_on }: Allowance): string {
+  const day = new Date(`${again_on}T00:00:00Z`).toLocaleDateString('en', { month: 'long', day: 'numeric', timeZone: 'UTC' });
+  return `This month’s ${count(limit, 'check')} ${limit === 1 ? 'is' : 'are'} used up. You get more on ${day}. Need one sooner? Ask Anchal, who makes octo.`;
+}
+
+export function checksLeft({ limit, left }: Allowance): string {
+  return left ? `${left} of ${count(limit, 'check')} left this month.` : '';
 }
 
 /** The whole check in one sentence. */
