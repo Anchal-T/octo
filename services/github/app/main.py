@@ -582,11 +582,12 @@ def create_app(
 
     @app.get("/v1/connections/me/setup", response_model=AppSetup)
     async def read_app_setup(request: Request) -> AppSetup:
-        """Whether the repo's workflow file lets octo work."""
+        """Whether the repo's workflow file lets octo work, and how many checks are left."""
         active = _runtime(request)
         record = await _own_connection(request, active)
         if active.settings.app_checks_run_on != "github":
-            raise HTTPException(status_code=404, detail="checks don't need a file here")
+            # Checks that run on the server need no file in the repo.
+            return AppSetup(state="ready", path="", content="", url="", allowance=_allowance(active, record))
         async with _reaching_repo():
             access = await active.repos.access(record.repo_full_name)
             setup = await setup_state(access, active.settings.app_check_workflow)

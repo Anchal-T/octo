@@ -27,15 +27,26 @@ ROLES = ("TRIAGER", "REPRODUCER", "FIXER", "TESTER")
 MAX_TOKENS = 8000  # a reasoning model thinks inside this too
 
 
-def reported_name(http: httpx.Client, base_url: str, token: str, model: str) -> str:
-    """The name the gateway puts on this model's answers. octo refuses any other."""
+def reported_name(http: httpx.Client, base_url: str, token: str, model: str) -> tuple[str, int, int]:
+    """The name the gateway puts on this model's answers, and the tokens in and out that asking took.
+
+    octo refuses answers from any other name.
+    """
     response = http.post(
         f"{base_url}/chat/completions", headers={"Authorization": f"Bearer {token}"}, timeout=60,
         json={"model": model, "messages": [{"role": "user", "content": "Say ok."}], "max_tokens": 1000},
     )
     if response.status_code != 200:
         raise SystemExit(f"Neon answered {response.status_code}: {response.text[:300]}")
-    return str(response.json()["model"])
+    answer = response.json()
+    usage = answer.get("usage") or {}
+    return str(answer["model"]), usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0)
+
+
+def cost(tokens_in: int, tokens_out: int, price_in: float | None, price_out: float | None) -> str:
+    if price_in is None or price_out is None:
+        return "cost not known: give --price-in and --price-out"
+    return f"${(tokens_in * price_in + tokens_out * price_out) / 1_000_000:.3f}"
 
 
 def pool_file(base_url: str, model: str, reported: str) -> str:
@@ -73,8 +84,8 @@ def main() -> int:
     parser.add_argument("model")
     parser.add_argument("folder", type=Path)
     parser.add_argument("--out", type=Path, default=Path("octo-findings"))
-    parser.add_argument("--price-in", type=float, default=0.0, help="dollars per million tokens read")
-    parser.add_argument("--price-out", type=float, default=0.0, help="dollars per million tokens written")
+    parser.add_argument("--price-in", type=float, help="dollars per million tokens read")
+    parser.add_argument("--price-out", type=float, help="dollars per million tokens written")
     options = parser.parse_args()
     if not (options.folder / ".git").exists():
         parser.error(f"{options.folder} is not a git repository")
@@ -85,11 +96,11 @@ def main() -> int:
     base_url = f"{base_url.removesuffix('/v1')}/v1"
 
     with httpx.Client() as http:
-        reported = reported_name(http, base_url, token, options.model)
+        reported, asked_in, asked_out = reported_name(http, base_url, token, options.model)
     os.environ.pop("MODELS_FREE_HOSTS", None)
     os.environ |= settings_for(Path(tempfile.mkdtemp(prefix="octo-trial-")), base_url, options.model, reported)
     call = _model_client()
-    spent = {"calls": 0, "failed": 0, "in": 0, "out": 0}
+    spent = {"calls": 1, "failed": 0, "in": asked_in, "out": asked_out}  # asking for the name is a paid call too
 
     def counted(request: ModelCallRequest) -> ModelOutcome:
         outcome = call(request)
@@ -105,11 +116,10 @@ def main() -> int:
             say=lambda line: print(line, file=sys.stderr, flush=True),
         )
     )
-    cost = (spent["in"] * options.price_in + spent["out"] * options.price_out) / 1_000_000
     print(f"\n{options.model}: {result.status}" + (f" ({result.reason})" if result.reason else ""))
     for finding in result.findings:
         print(f"  {finding.status}: {finding.title}")
-    print(f"  {spent['calls']} calls, {spent['failed']} failed, {spent['in']:,} tokens in, {spent['out']:,} out, ${cost:.3f}")
+    print(f"  {spent['calls']} calls, {spent['failed']} failed, {spent['in']:,} tokens in, {spent['out']:,} out, {cost(spent['in'], spent['out'], options.price_in, options.price_out)}")
     print(f'  for reported_as: "{options.model}" = "{reported}"')
     return 0 if result.status == "completed" else 1
 

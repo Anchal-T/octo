@@ -186,6 +186,16 @@ async def test_nothing_to_do_when_checks_run_on_the_server(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_the_checks_left_are_shown_when_checks_run_on_the_server(tmp_path):
+    world = World(tmp_path)
+    response = await world.call("GET", "/v1/connections/me/setup", headers=ME)
+    assert response.json() == {
+        "state": "ready", "path": "", "content": "", "url": "",
+        "allowance": {"limit": 3, "left": 3, "again_on": "2027-01-01"},
+    }
+
+
+@pytest.mark.anyio
 async def test_a_push_that_broke_something_is_told_once(tmp_path):
     world = RunnerWorld(tmp_path)
     await world.explore([journey(A), journey(B, "Delete a note"), journey(C, "Rename a note")])

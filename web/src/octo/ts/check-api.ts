@@ -106,7 +106,7 @@ export async function askSetup(token: Token): Promise<AppSetup | null> {
     const res = await fetch(SETUP_URL, { headers: { Authorization: `Bearer ${value}` }, cache: 'no-store' });
     if (!res.ok) return null;
     const setup = (await res.json()) as AppSetup;
-    return setup.url.startsWith('https://github.com/') ? setup : null;
+    return setup.state === 'ready' || setup.url.startsWith('https://github.com/') ? setup : null;
   } catch {
     return null;
   }
