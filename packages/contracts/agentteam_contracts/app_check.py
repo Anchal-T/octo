@@ -231,6 +231,7 @@ class AppSetup(Contract):
     """Whether the repo's workflow file lets octo work."""
 
     # update: an older file that lets octo work only when someone asks it to.
+    # The file's fields are empty when checks run on the server, which needs no file.
     state: Literal["ready", "update", "missing"]
     path: str
     content: str
